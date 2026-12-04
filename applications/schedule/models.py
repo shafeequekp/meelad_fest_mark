@@ -100,3 +100,52 @@ class ScheduleEntry(DateBaseModel):
 
     def __str__(self):
         return f'{self.program.title} @ {self.start_time}'
+
+
+class VenueTransition(DateBaseModel):
+    """Directional inter-venue walking/travel time in minutes."""
+
+    madrasa = models.ForeignKey(
+        Madrasa, on_delete=models.CASCADE, related_name='venue_transitions'
+    )
+    from_venue = models.ForeignKey(
+        Venue, on_delete=models.CASCADE, related_name='outgoing_transitions'
+    )
+    to_venue = models.ForeignKey(
+        Venue, on_delete=models.CASCADE, related_name='incoming_transitions'
+    )
+    travel_minutes = models.PositiveIntegerField(
+        default=0,
+        help_text="Minimum walking/travel minutes required for a participant moving from -> to venue.",
+    )
+
+    class Meta:
+        ordering = ['from_venue__name', 'to_venue__name']
+        unique_together = (('from_venue', 'to_venue'),)
+        verbose_name = 'Venue Transition'
+        verbose_name_plural = 'Venue Transitions'
+
+    def __str__(self):
+        return f'{self.from_venue.name} -> {self.to_venue.name} ({self.travel_minutes}m)'
+
+
+class ScheduleRunReport(DateBaseModel):
+    """Persisted latest Solver-First verdict, telemetry, and verified explanation per Madrasa."""
+
+    madrasa = models.OneToOneField(
+        Madrasa, on_delete=models.CASCADE, related_name='schedule_run_report'
+    )
+    status = models.CharField(max_length=32, default='FEASIBLE')
+    message = models.TextField(blank=True, default='')
+    is_validated = models.BooleanField(default=False)
+    validation_summary = models.TextField(blank=True, default='')
+    stats_json = models.JSONField(default=dict, blank=True)
+    explanation_json = models.JSONField(default=dict, blank=True)
+    warnings_json = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        verbose_name = 'Schedule Run Report'
+        verbose_name_plural = 'Schedule Run Reports'
+
+    def __str__(self):
+        return f'{self.madrasa.name}: {self.status}'

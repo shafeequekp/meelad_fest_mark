@@ -196,6 +196,10 @@ class Venue(DateBaseModel):
     )
     supports_stage = models.BooleanField(default=True)
     supports_non_stage = models.BooleanField(default=True)
+    changeover_minutes = models.PositiveIntegerField(
+        default=0,
+        help_text="Turnover/changeover minutes required between consecutive programs at this venue.",
+    )
     # Every venue belongs to the madrasa that created it so venue lists are
     # scoped per account and other madrasas' venues never leak.
     madrasa = models.ForeignKey(

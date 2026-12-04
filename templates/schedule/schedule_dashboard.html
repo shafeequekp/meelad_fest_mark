@@ -204,6 +204,79 @@
     </div>
     {% endif %}
 
+    <!-- ============ Solver-First Engine Verdict & Explanation Panel ============ -->
+    {% if run_report %}
+    <div class="mb-6 rounded-2xl border bg-white shadow-sm overflow-hidden
+        {% if run_report.status == 'FEASIBLE' %}border-indigo-200
+        {% elif run_report.status == 'PROVEN_INFEASIBLE' %}border-red-300
+        {% else %}border-amber-300{% endif %}">
+        <div class="px-5 py-3 flex flex-wrap items-center justify-between gap-3
+            {% if run_report.status == 'FEASIBLE' %}bg-indigo-700
+            {% elif run_report.status == 'PROVEN_INFEASIBLE' %}bg-red-700
+            {% else %}bg-amber-600{% endif %}">
+            <div class="flex items-center gap-2.5">
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-extrabold tracking-wide bg-white
+                    {% if run_report.status == 'FEASIBLE' %}text-indigo-800
+                    {% elif run_report.status == 'PROVEN_INFEASIBLE' %}text-red-800
+                    {% else %}text-amber-800{% endif %}">
+                    {{ run_report.status }}
+                </span>
+                <h2 class="text-white font-bold text-sm sm:text-base">Solver-First Engine Verdict</h2>
+            </div>
+            {% if run_report.stats_json %}
+            <div class="flex flex-wrap gap-2 text-[11px] font-semibold text-white/95">
+                <span class="px-2 py-0.5 rounded bg-white/15">{{ run_report.stats_json.elapsed_seconds|default:"0" }}s</span>
+                <span class="px-2 py-0.5 rounded bg-white/15">{{ run_report.stats_json.nodes_explored|default:"0" }} nodes</span>
+                <span class="px-2 py-0.5 rounded bg-white/15">{{ run_report.stats_json.backtracks|default:"0" }} backtracks</span>
+                <span class="px-2 py-0.5 rounded bg-white/15">{{ run_report.stats_json.pruned_candidates|default:"0" }} pruned</span>
+                <span class="px-2 py-0.5 rounded bg-white/15">depth {{ run_report.stats_json.max_depth|default:"0" }}</span>
+            </div>
+            {% endif %}
+        </div>
+        <div class="p-4 space-y-3 text-sm">
+            {% if run_report.message %}
+            <p class="font-semibold text-gray-800">{{ run_report.message }}</p>
+            {% endif %}
+            {% if run_report.status == 'SEARCH_LIMIT_REACHED' %}
+            <div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs sm:text-sm text-amber-900">
+                <b>Notice:</b> Search stopped due to budget or time limit. Infeasibility was <b>not</b> mathematically proven — try increasing Max Search Nodes or Time Limit.
+            </div>
+            {% endif %}
+            {% if run_report.status == 'PROVEN_INFEASIBLE' and run_report.explanation_json %}
+            <div class="rounded-xl border border-red-200 bg-red-50/70 p-3.5 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-extrabold uppercase tracking-wider text-red-800">
+                        Minimal Infeasibility Conflict Subset ({{ run_report.explanation_json.reduced_problem_program_count|default:0 }} program{{ run_report.explanation_json.reduced_problem_program_count|default:0|pluralize }})
+                    </span>
+                    {% if run_report.explanation_json.minimality_verified %}
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">✓ Minimality Verified</span>
+                    {% else %}
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">⚠ Minimality Unverified</span>
+                    {% endif %}
+                </div>
+                {% if run_report.explanation_json.minimality_check_details %}
+                <p class="text-xs text-red-900">{{ run_report.explanation_json.minimality_check_details }}</p>
+                {% endif %}
+                {% if run_report.explanation_json.constraint_summary %}
+                <ul class="list-disc list-inside text-xs text-gray-800 space-y-0.5">
+                    {% for line in run_report.explanation_json.constraint_summary %}
+                    <li>{{ line }}</li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+            </div>
+            {% endif %}
+            {% if run_report.warnings_json %}
+            <div class="text-xs text-amber-800 space-y-1">
+                {% for w in run_report.warnings_json %}
+                <p>⚠ {{ w }}</p>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+
     <!-- ============ Conflicts warning panel (pairwise slot clashes) ============ -->
     {% if total_conflicts %}
     <div class="mb-6 rounded-2xl border border-red-200 bg-white shadow-sm overflow-hidden">
@@ -648,16 +721,24 @@
                     <input type="checkbox" name="confirm_replace" value="1" class="w-4 h-4 rounded border-gray-300 text-indigo-600">
                     Confirm overwrite if "Replace entire schedule" is selected
                 </label>
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-3 gap-3">
                     <div>
                         <label for="auto-max-nodes" class="mb-1 block text-xs font-medium text-gray-700">Max Search Nodes</label>
                         <input id="auto-max-nodes" type="number" name="max_nodes" value="150000" min="100" max="500000"
                             class="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm">
                     </div>
                     <div>
-                        <label for="auto-time-limit" class="mb-1 block text-xs font-medium text-gray-700">Time Limit (seconds)</label>
+                        <label for="auto-time-limit" class="mb-1 block text-xs font-medium text-gray-700">Time Limit (s)</label>
                         <input id="auto-time-limit" type="number" step="0.5" name="time_limit_seconds" value="10" min="0.5" max="60"
                             class="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm">
+                    </div>
+                    <div>
+                        <label for="auto-time-step" class="mb-1 block text-xs font-medium text-gray-700">Precision (min)</label>
+                        <select id="auto-time-step" name="time_step_minutes" class="w-full rounded-xl border border-gray-300 px-2 py-2 text-sm">
+                            <option value="1" selected>1m exact</option>
+                            <option value="5">5m grid</option>
+                            <option value="15">15m grid</option>
+                        </select>
                     </div>
                 </div>
                 <div class="flex justify-end gap-2 pt-2">
@@ -689,10 +770,14 @@
                         {% endfor %}
                     </select>
                 </div>
-                <div class="grid grid-cols-3 gap-3">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div>
                         <label for="vc-capacity" class="mb-1 block text-xs font-medium text-gray-700">Capacity</label>
                         <input id="vc-capacity" type="number" name="capacity" min="1" value="100" required class="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm">
+                    </div>
+                    <div>
+                        <label for="vc-changeover" class="mb-1 block text-xs font-medium text-gray-700">Changeover (m)</label>
+                        <input id="vc-changeover" type="number" name="changeover_minutes" min="0" max="180" value="0" class="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm">
                     </div>
                     <div>
                         <label for="vc-from" class="mb-1 block text-xs font-medium text-gray-700">Default Opens</label>
@@ -733,6 +818,42 @@
                     <button type="submit" class="btn-primary">Save Venue Settings</button>
                 </div>
             </form>
+            <div class="px-5 sm:px-6 pb-5 pt-2 border-t border-gray-100">
+                <p class="text-xs font-bold uppercase tracking-wider text-gray-500 mb-2">Inter-Venue Walking / Travel Time</p>
+                <form method="post" action="{% url 'save_venue_transition' %}" class="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                    {% csrf_token %}
+                    <div>
+                        <label for="vt-from" class="mb-1 block text-xs font-medium text-gray-700">From Venue</label>
+                        <select id="vt-from" name="from_venue_id" required class="w-full rounded-xl border border-gray-300 px-2 py-2 text-xs">
+                            {% for v in venues %}
+                            <option value="{{ v.id }}">{{ v.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="vt-to" class="mb-1 block text-xs font-medium text-gray-700">To Venue</label>
+                        <select id="vt-to" name="to_venue_id" required class="w-full rounded-xl border border-gray-300 px-2 py-2 text-xs">
+                            {% for v in venues %}
+                            <option value="{{ v.id }}">{{ v.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="vt-mins" class="mb-1 block text-xs font-medium text-gray-700">Travel (m)</label>
+                        <input id="vt-mins" type="number" name="travel_minutes" min="0" max="180" value="5" class="w-full rounded-xl border border-gray-300 px-2 py-2 text-xs">
+                    </div>
+                    <button type="submit" class="px-3 py-2 bg-indigo-600 text-white text-xs font-bold rounded-xl hover:bg-indigo-700 transition">Save Travel</button>
+                </form>
+                {% if venue_transitions %}
+                <div class="mt-2.5 flex flex-wrap gap-1.5">
+                    {% for vt in venue_transitions %}
+                    <span class="px-2 py-0.5 rounded-full bg-gray-100 border border-gray-200 text-[11px] font-semibold text-gray-700">
+                        {{ vt.from_venue.name }} → {{ vt.to_venue.name }}: {{ vt.travel_minutes }}m
+                    </span>
+                    {% endfor %}
+                </div>
+                {% endif %}
+            </div>
         </div>
     </div>
 
@@ -750,7 +871,7 @@
                 <p id="pc-program-title" class="font-bold text-gray-800 bg-gray-50 px-3 py-2 rounded-xl border border-gray-200">—</p>
                 <div>
                     <label for="pc-duration" class="mb-1 block text-xs font-medium text-gray-700">Duration (minutes)</label>
-                    <input id="pc-duration" type="number" name="duration_minutes" min="15" step="15" value="60" required class="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm">
+                    <input id="pc-duration" type="number" name="duration_minutes" min="1" step="1" value="60" required class="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm">
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                     <div>
@@ -1124,12 +1245,24 @@
             });
         }
 
+        function ensureDurationOption(selectId, minutes) {
+            var sel = document.getElementById(selectId);
+            var val = String(minutes || 60);
+            if (!Array.prototype.some.call(sel.options, function (opt) { return opt.value === val; })) {
+                var opt = document.createElement('option');
+                opt.value = val;
+                opt.textContent = val + ' minutes';
+                sel.appendChild(opt);
+            }
+            sel.value = val;
+        }
+
         function openAddScheduleModal(programId, programTitle, durationMinutes) {
             document.getElementById('add-program-id').value = programId;
             document.getElementById('add-program-title').textContent = programTitle;
             document.getElementById('add-fest-day').value = '';
             document.getElementById('add-start-time').value = '';
-            document.getElementById('add-duration').value = String(durationMinutes || 60);
+            ensureDurationOption('add-duration', durationMinutes);
             document.getElementById('add-venue').value = '';
             document.getElementById('add-notes').value = '';
             hidePreview('addConflictPreview');
@@ -1158,7 +1291,7 @@
             document.getElementById('edit-program-title').textContent = btn.dataset.programTitle;
             document.getElementById('edit-fest-day').value = btn.dataset.dayId;
             document.getElementById('edit-start-time').value = btn.dataset.startTime;
-            document.getElementById('edit-duration').value = btn.dataset.duration;
+            ensureDurationOption('edit-duration', btn.dataset.duration);
             document.getElementById('edit-venue').value = btn.dataset.venueId || '';
             document.getElementById('edit-notes').value = btn.dataset.notes || '';
             document.getElementById('editScheduleForm').action = btn.dataset.editUrl;
@@ -1211,8 +1344,10 @@
                 '<span>⚠ ' + data.conflicts.length + ' conflict(s) detected</span></div>';
             data.conflicts.forEach(function (c) {
                 var kind = c.kind === 'venue' ? '📍 Venue clash'
-                    : (c.kind === 'participant' ? '👥 Participant clash' : '⛔ Constraint issue');
-                html += '<div class="mb-2 p-2 rounded-lg ' + (c.kind === 'venue' ? 'bg-amber-50 border border-amber-200' : 'bg-red-50 border border-red-200') + '">';
+                    : (c.kind === 'changeover' ? '⏱ Venue changeover'
+                    : (c.kind === 'travel' ? '🚶 Inter-venue travel'
+                    : (c.kind === 'participant' ? '👥 Participant clash' : '⛔ Constraint issue')));
+                html += '<div class="mb-2 p-2 rounded-lg ' + ((c.kind === 'venue' || c.kind === 'changeover') ? 'bg-amber-50 border border-amber-200' : 'bg-red-50 border border-red-200') + '">';
                 html += '<p class="font-semibold text-gray-800">' + kind + '</p>';
                 if (c.detail) {
                     html += '<p class="text-gray-600">' + c.detail + '</p>';

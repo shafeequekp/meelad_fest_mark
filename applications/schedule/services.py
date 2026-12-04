@@ -1,12 +1,11 @@
-"""Conflict detection and constraint-solving bridge for the fest schedule board.
+"""Thin Django adapter translating ORM models <-> standalone festival_scheduler engine.
 
-Preserves deterministic pairwise conflict helpers (``program_units``,
-``check_schedule_conflicts``, ``compute_day_conflicts``) while integrating the
-pure-Python ``fest_scheduler`` engine and independent ``ScheduleValidator``.
+All constraint solving, propagation, validation, and minimal-conflict explanation
+logic lives strictly inside the Django-free ``festival_scheduler`` package.
 """
 from __future__ import annotations
 
-import math
+from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from typing import Any
 
@@ -15,36 +14,37 @@ from django.utils import timezone
 
 from applications.accounts.models import Madrasa
 from applications.program.models import Program, Venue, program_section_q
-from fest_scheduler.engine import ConstraintScheduler
-from fest_scheduler.models import (
-    Assignment,
-    ProgramSpec,
-    ScheduleProblem,
-    ScheduleResult,
-    SolverConfig,
-    TimeSlot,
-    ValidationReport,
-    VenueSpec,
-    Violation,
-)
-from fest_scheduler.validator import ScheduleValidator
+import festival_scheduler as fs
 
-from .models import FestDay, ScheduleEntry, VenueAvailability
+from .models import FestDay, ScheduleEntry, ScheduleRunReport, VenueAvailability, VenueTransition
+
+
+@dataclass(frozen=True)
+class Violation:
+    """UI/API-friendly wrapper over ``festival_scheduler.ValidationErrorItem``."""
+
+    constraint: str
+    program_ids: tuple[int, ...]
+    description: str
+    severity: str = "hard"
+
+
+@dataclass
+class ValidationReport:
+    """Validation summary consumed by Django templates and /schedule/validate/?format=json."""
+
+    total_programs: int
+    scheduled_programs: int
+    unscheduled_programs: int
+    hard_violation_count: int
+    violations: list[Violation] = field(default_factory=list)
+    soft_metrics: dict[str, Any] = field(default_factory=dict)
+    is_valid: bool = False
+    summary: str = ""
 
 
 def program_units(program):
-    """Return the set of participant units of a program.
-
-    A unit is a (kind, pk, label) tuple:
-
-    - individual / group programs participate per **student**
-      (``Program.participants``)
-    - group / general programs additionally compete per **team**
-      (``Program.general_teams``)
-
-    Two schedules conflict when their unit sets intersect and their time
-    windows overlap on the same day.
-    """
+    """Return participant unit tuples (kind, pk, label) for fast UI pairwise display checks."""
     units = set()
     if not program.is_general:
         for student in program.participants.all():
@@ -78,17 +78,24 @@ def _minutes_to_time(minutes: int) -> time:
     return time(hours % 24, mins)
 
 
-def check_schedule_conflicts(program, fest_day, start_time, duration_minutes,
-                             venue=None, exclude_pk=None):
-    """Return a list of conflict dicts for a *proposed* schedule slot.
-
-    Checks participant/team overlaps, venue overlaps, venue capacity, venue
-    availability, and program start/end time restrictions.
-    """
+def check_schedule_conflicts(
+    program,
+    fest_day,
+    start_time,
+    duration_minutes,
+    venue=None,
+    exclude_pk=None,
+):
+    """Return conflict dicts for a proposed slot on ``fest_day`` (overlap, changeover, travel, capacity, windows)."""
     conflicts = []
     candidate_units = program_units(program)
-    candidate_start = datetime.combine(fest_day.date, start_time)
-    candidate_end = candidate_start + timedelta(minutes=duration_minutes or 0)
+    cand_s = _to_minutes(start_time)
+    cand_e = cand_s + int(duration_minutes or 0)
+
+    travel_map = {}
+    if program.madrasa_id:
+        for vt in VenueTransition.objects.filter(madrasa_id=program.madrasa_id):
+            travel_map[(vt.from_venue_id, vt.to_venue_id)] = int(vt.travel_minutes or 0)
 
     qs = (
         fest_day.schedule_entries
@@ -97,37 +104,63 @@ def check_schedule_conflicts(program, fest_day, start_time, duration_minutes,
         .select_related('program', 'venue')
         .prefetch_related('program__participants', 'program__general_teams')
     )
-    for entry in qs:
-        entry_start, entry_end = schedule_time_range(entry)
-        if not (candidate_start < entry_end and entry_start < candidate_end):
-            continue
 
-        # 1) Participant / team double-booking
+    for entry in qs:
+        ent_s = _to_minutes(entry.start_time)
+        ent_e = ent_s + int(entry.duration_minutes or 0)
+        direct_overlap = cand_s < ent_e and ent_s < cand_e
+
+        # 1) Participant / team overlap OR inter-venue travel violation
         shared_units = candidate_units & program_units(entry.program)
         if shared_units:
-            conflicts.append({
-                'kind': 'participant',
-                'entry': entry,
-                'shared': sorted(
-                    {label for _, _, label in shared_units},
-                    key=lambda s: s.lower(),
-                ),
-            })
+            if direct_overlap:
+                conflicts.append({
+                    'kind': 'participant',
+                    'entry': entry,
+                    'shared': sorted(
+                        {label for _, _, label in shared_units},
+                        key=lambda s: s.lower(),
+                    ),
+                })
+            elif venue and entry.venue_id and venue.id != entry.venue_id:
+                t_e_to_c = travel_map.get((entry.venue_id, venue.id), 0)
+                t_c_to_e = travel_map.get((venue.id, entry.venue_id), 0)
+                if not (ent_e + t_e_to_c <= cand_s or cand_e + t_c_to_e <= ent_s):
+                    conflicts.append({
+                        'kind': 'travel',
+                        'entry': entry,
+                        'shared': sorted({label for _, _, label in shared_units}, key=lambda s: s.lower()),
+                        'detail': (
+                            f"Participant travel time violated between '{entry.venue.name}' and '{venue.name}' "
+                            f"({t_e_to_c}/{t_c_to_e} min required)."
+                        ),
+                    })
 
-        # 2) Venue double-booking
+        # 2) Same-venue overlap OR changeover buffer violation
         if venue and entry.venue_id and venue.id == entry.venue_id:
-            conflicts.append({
-                'kind': 'venue',
-                'entry': entry,
-            })
+            co = int(venue.changeover_minutes or 0)
+            if direct_overlap:
+                conflicts.append({
+                    'kind': 'venue',
+                    'entry': entry,
+                })
+            elif co > 0 and not (ent_e + co <= cand_s or cand_e + co <= ent_s):
+                conflicts.append({
+                    'kind': 'changeover',
+                    'entry': entry,
+                    'detail': (
+                        f"Venue changeover buffer at '{venue.name}' requires {co} min "
+                        f"between '{entry.program.title}' and '{program.title}'."
+                    ),
+                })
 
     # 3) Venue capacity & availability checks
     if venue is not None:
-        needed = 0
-        if not program.is_general:
-            needed = program.participants.count()
-        else:
-            needed = program.general_teams.count()
+        needed = (
+            program.participants.count()
+            if not program.is_general
+            else program.general_teams.count()
+        )
         if needed > venue.capacity:
             conflicts.append({
                 'kind': 'capacity',
@@ -136,7 +169,7 @@ def check_schedule_conflicts(program, fest_day, start_time, duration_minutes,
             })
 
         va = VenueAvailability.objects.filter(venue=venue, fest_day=fest_day).first()
-        end_t = candidate_end.time()
+        end_t = (datetime.combine(fest_day.date, start_time) + timedelta(minutes=duration_minutes or 0)).time()
         if va is not None:
             if not va.is_available:
                 conflicts.append({
@@ -168,7 +201,7 @@ def check_schedule_conflicts(program, fest_day, start_time, duration_minutes,
                 })
 
     # 4) Program availability restrictions
-    end_t = candidate_end.time()
+    end_t = (datetime.combine(fest_day.date, start_time) + timedelta(minutes=duration_minutes or 0)).time()
     if program.earliest_start_time and start_time < program.earliest_start_time:
         conflicts.append({
             'kind': 'program_availability',
@@ -186,149 +219,148 @@ def check_schedule_conflicts(program, fest_day, start_time, duration_minutes,
 
 
 def compute_day_conflicts(entries):
-    """Build the conflict report for an already-scheduled day.
-
-    Returns ``(conflict_pairs, entry_map)`` where ``conflict_pairs`` is a flat
-    list of pair-conflict dicts (for the warnings panel) and ``entry_map``
-    lists each entry's conflicts (for per-card badges).
-    """
+    """Build conflict report for an already-scheduled day (overlap, changeover, and travel)."""
     conflicts = []
     entry_map = {e.pk: [] for e in entries}
     seen = set()
 
+    madrasa_id = entries[0].fest_day.madrasa_id if entries else None
+    travel_map = {}
+    if madrasa_id:
+        for vt in VenueTransition.objects.filter(madrasa_id=madrasa_id):
+            travel_map[(vt.from_venue_id, vt.to_venue_id)] = int(vt.travel_minutes or 0)
+
     for a in entries:
         for b in entries:
-            if a.pk == b.pk:
+            if a.pk >= b.pk:
                 continue
-            key = tuple(sorted((a.pk, b.pk)))
-            if key in seen:
-                continue
-            seen.add(key)
-            a_start, a_end = schedule_time_range(a)
-            b_start, b_end = schedule_time_range(b)
-            if not (a_start < b_end and b_start < a_end):
-                continue
-
-            shared = program_units(a.program) & program_units(b.program)
-
-            if shared:
-                conflict = {
-                    'kind': 'participant',
-                    'a': a,
-                    'b': b,
-                    'shared': sorted(
-                        {label for _, _, label in shared},
-                        key=str.lower,
-                    ),
-                }
-                conflicts.append(conflict)
-                entry_map[a.pk].append(conflict)
-                entry_map[b.pk].append(conflict)
+            sa, ea = _to_minutes(a.start_time), _to_minutes(a.start_time) + int(a.duration_minutes or 0)
+            sb, eb = _to_minutes(b.start_time), _to_minutes(b.start_time) + int(b.duration_minutes or 0)
+            overlaps = sa < eb and sb < ea
 
             if a.venue_id and b.venue_id and a.venue_id == b.venue_id:
-                conflict = {
-                    'kind': 'venue',
-                    'a': a,
-                    'b': b,
-                }
-                conflicts.append(conflict)
-                entry_map[a.pk].append(conflict)
-                entry_map[b.pk].append(conflict)
+                co = int(a.venue.changeover_minutes or 0)
+                if overlaps or (co > 0 and not (ea + co <= sb or eb + co <= sa)):
+                    key = ('venue', a.pk, b.pk)
+                    if key not in seen:
+                        seen.add(key)
+                        c = {'kind': 'venue', 'a': a, 'b': b}
+                        conflicts.append(c)
+                        entry_map[a.pk].append(c)
+                        entry_map[b.pk].append(c)
+
+            shared = program_units(a.program) & program_units(b.program)
+            if shared:
+                t_ab = (
+                    travel_map.get((a.venue_id, b.venue_id), 0)
+                    if a.venue_id and b.venue_id and a.venue_id != b.venue_id
+                    else 0
+                )
+                t_ba = (
+                    travel_map.get((b.venue_id, a.venue_id), 0)
+                    if a.venue_id and b.venue_id and a.venue_id != b.venue_id
+                    else 0
+                )
+                if overlaps or not (ea + t_ab <= sb or eb + t_ba <= sa):
+                    key = ('participant', a.pk, b.pk)
+                    if key not in seen:
+                        seen.add(key)
+                        c = {
+                            'kind': 'participant',
+                            'a': a,
+                            'b': b,
+                            'shared': sorted(
+                                {label for _, _, label in shared},
+                                key=lambda s: s.lower(),
+                            ),
+                        }
+                        conflicts.append(c)
+                        entry_map[a.pk].append(c)
+                        entry_map[b.pk].append(c)
 
     return conflicts, entry_map
 
 
 # ---------------------------------------------------------------------------
-# Integration with fest_scheduler constraint engine & independent validator
+# Adapter translating Django ORM <-> festival_scheduler
 # ---------------------------------------------------------------------------
 
 def _madrasa_section(madrasa: Madrasa) -> str:
     return (madrasa.fest_type or Madrasa.FEST_TYPE_BOTH) if madrasa else Madrasa.FEST_TYPE_BOTH
 
 
-def _day_slot_list(fest_days: list[FestDay]) -> tuple[list[TimeSlot], int]:
-    """Generate contiguous discrete TimeSlot objects across all active FestDays."""
-    if not fest_days:
-        return [], 30
-
-    # Use the smallest configured slot_minutes across active days as common grid step
-    slot_step = min(max(5, d.slot_minutes or 30) for d in fest_days)
-    slots: list[TimeSlot] = []
-    slot_idx = 0
-
-    for day in fest_days:
-        start_min = _to_minutes(day.start_time or time(9, 0))
-        end_min = _to_minutes(day.end_time or time(17, 0))
-        cur = start_min
-        while cur + slot_step <= end_min:
-            slots.append(
-                TimeSlot(
-                    slot_index=slot_idx,
-                    day_id=day.id,
-                    day_label=day.name,
-                    start_minute=cur,
-                    end_minute=cur + slot_step,
-                )
-            )
-            slot_idx += 1
-            cur += slot_step
-
-    return slots, slot_step
-
-
 def build_problem_for_madrasa(
     madrasa: Madrasa,
     keep_existing_entries: bool = False,
-) -> tuple[ScheduleProblem, dict[int, FestDay], dict[int, TimeSlot], list[str]]:
-    """Translate Django ORM models for ``madrasa`` into a pure-Python ScheduleProblem."""
+) -> tuple[fs.SchedulingProblem, list[FestDay], dict[int, FestDay], dict[int, Program], list[str]]:
+    """Translate Django ORM models for ``madrasa`` into standalone ``festival_scheduler.SchedulingProblem``."""
     fest_days = list(FestDay.objects.filter(madrasa=madrasa, is_active=True).order_by('date', 'id'))
-    day_by_id = {d.id: d for d in fest_days}
-    venues_qs = list(Venue.objects.filter(madrasa=madrasa).order_by('name'))
+    day_idx_by_id = {d.id: i for i, d in enumerate(fest_days)}
+    day_by_idx = {i: d for i, d in enumerate(fest_days)}
+
+    venues_qs = list(Venue.objects.filter(madrasa=madrasa).order_by('name', 'id'))
     section = _madrasa_section(madrasa)
     programs_qs = list(
         Program.objects.filter(program_section_q(madrasa, section))
         .distinct()
-        .prefetch_related('participants', 'general_teams', 'category_set', 'girls_categories')
-        .order_by('title')
+        .prefetch_related('participants', 'general_teams')
+        .order_by('title', 'id')
     )
+    prog_by_id = {p.id: p for p in programs_qs}
 
-    slots, slot_minutes = _day_slot_list(fest_days)
-    slot_by_idx = {s.slot_index: s for s in slots}
-    warnings: list[str] = []
-
-    # Preload VenueAvailability records
     avail_map: dict[tuple[int, int], VenueAvailability] = {
         (va.venue_id, va.fest_day_id): va
         for va in VenueAvailability.objects.filter(fest_day__in=fest_days, venue__in=venues_qs)
     }
 
-    venue_specs: list[VenueSpec] = []
+    horizon_end = max(1440, len(fest_days) * 1440)
+    festival = fs.Festival(
+        name=madrasa.meelad_fest_name or madrasa.name or 'Meelad Fest',
+        horizon_start=0,
+        horizon_end=horizon_end,
+        default_changeover_minutes=0,
+        default_travel_minutes=0,
+    )
+
+    fs_venues: list[fs.Venue] = []
     for v in venues_qs:
-        allowed_indices: set[int] = set()
-        for s in slots:
-            day = day_by_id[s.day_id]
+        windows: list[fs.AvailabilityWindow] = []
+        for idx, day in enumerate(fest_days):
+            offset = idx * 1440
+            day_s = _to_minutes(day.start_time or time(9, 0))
+            day_e = _to_minutes(day.end_time or time(17, 0))
             va = avail_map.get((v.id, day.id))
             if va is not None:
                 if not va.is_available:
                     continue
-                v_start = _to_minutes(va.start_time)
-                v_end = _to_minutes(va.end_time)
+                vs = max(day_s, _to_minutes(va.start_time))
+                ve = min(day_e, _to_minutes(va.end_time))
             else:
-                v_start = _to_minutes(v.available_from) if v.available_from else _to_minutes(day.start_time)
-                v_end = _to_minutes(v.available_until) if v.available_until else _to_minutes(day.end_time)
-            if s.start_minute >= v_start and s.end_minute <= v_end:
-                allowed_indices.add(s.slot_index)
+                vs = max(day_s, _to_minutes(v.available_from)) if v.available_from else day_s
+                ve = min(day_e, _to_minutes(v.available_until)) if v.available_until else day_e
+            if ve > vs:
+                windows.append(fs.AvailabilityWindow(offset + vs, offset + ve))
 
-        venue_specs.append(
-            VenueSpec(
-                venue_id=v.id,
+        fs_venues.append(
+            fs.Venue(
+                id=str(v.id),
                 name=v.name,
-                capacity=v.capacity,
-                available_slot_indices=frozenset(allowed_indices),
+                capacity=int(v.capacity or 1),
+                availability=tuple(windows),
+                changeover_minutes=int(v.changeover_minutes or 0),
                 supports_stage=v.supports_stage,
                 supports_non_stage=v.supports_non_stage,
             )
         )
+
+    transitions: list[fs.VenueTransition] = [
+        fs.VenueTransition(
+            from_venue_id=str(vt.from_venue_id),
+            to_venue_id=str(vt.to_venue_id),
+            travel_minutes=int(vt.travel_minutes or 0),
+        )
+        for vt in VenueTransition.objects.filter(madrasa=madrasa)
+    ]
 
     existing_map: dict[int, ScheduleEntry] = {}
     if keep_existing_entries:
@@ -337,88 +369,136 @@ def build_problem_for_madrasa(
             for e in ScheduleEntry.objects.filter(fest_day__madrasa=madrasa).select_related('fest_day', 'venue')
         }
 
-    # Build slot lookup by (day_id, start_minute) for pinning fixed entries
-    slot_lookup: dict[tuple[int, int], TimeSlot] = {
-        (s.day_id, s.start_minute): s for s in slots
-    }
-
-    program_specs: list[ProgramSpec] = []
-    fixed_assignments: dict[int, Assignment] = {}
+    warnings: list[str] = []
+    fs_participants: dict[str, fs.Participant] = {}
+    fs_teams: dict[str, fs.Team] = {}
+    fs_programs: list[fs.Program] = []
 
     for p in programs_qs:
-        student_ids = frozenset(
-            p.participants.values_list('id', flat=True)
-        ) if not p.is_general else frozenset()
-        team_ids = frozenset(
-            p.general_teams.values_list('id', flat=True)
-        ) if (p.is_general or p.is_group) else frozenset()
+        student_ids: set[str] = set()
+        if not p.is_general:
+            for st in p.participants.all():
+                sid = str(st.id)
+                student_ids.add(sid)
+                if sid not in fs_participants:
+                    fs_participants[sid] = fs.Participant(
+                        id=sid,
+                        name=st.full_name,
+                        team_id=str(st.team_id) if st.team_id else None,
+                    )
 
-        student_team_map = {}
-        if p.is_group:
-            student_team_map = {
-                st.id: st.team_id
-                for st in p.participants.all()
-                if st.team_id is not None
-            }
+        team_ids: set[str] = set()
+        if p.is_general or p.is_group:
+            for tm in p.general_teams.all():
+                tid = str(tm.id)
+                team_ids.add(tid)
+                if tid not in fs_teams:
+                    fs_teams[tid] = fs.Team(id=tid, name=tm.name)
 
-        cat_name = p.program_category() or ("General" if p.is_general else "")
-        dur_mins = max(slot_minutes, int(p.duration_minutes or 60))
-        dur_slots = max(1, math.ceil(dur_mins / slot_minutes))
-        aligned_dur_mins = dur_slots * slot_minutes
+        needed_cap = len(student_ids) if not p.is_general else len(team_ids)
+        dur = max(1, int(p.duration_minutes or 60))
 
-        earliest_min = _to_minutes(p.earliest_start_time) if p.earliest_start_time else None
-        latest_min = _to_minutes(p.latest_end_time) if p.latest_end_time else None
-
-        p_count = len(student_ids) if not p.is_general else len(team_ids)
-
-        program_specs.append(
-            ProgramSpec(
-                program_id=p.id,
-                title=p.title,
-                duration_slots=dur_slots,
-                duration_minutes=aligned_dur_mins,
-                student_ids=student_ids,
-                team_ids=team_ids,
-                participant_count=p_count,
-                is_group=p.is_group,
-                is_general=p.is_general,
-                non_stage=p.non_stage,
-                category=cat_name,
-                earliest_start_minute=earliest_min,
-                latest_end_minute=latest_min,
-                student_team_map=student_team_map,
-            )
-        )
+        # Per-day availability windows respecting program earliest/latest bounds
+        prog_windows: list[fs.AvailabilityWindow] = []
+        eligible_venues = None
 
         if keep_existing_entries and p.id in existing_map:
             entry = existing_map[p.id]
-            start_min = _to_minutes(entry.start_time)
-            matched_slot = slot_lookup.get((entry.fest_day_id, start_min))
-            if matched_slot and entry.venue_id:
-                e_dur_slots = max(1, math.ceil((entry.duration_minutes or aligned_dur_mins) / slot_minutes))
-                end_min = start_min + e_dur_slots * slot_minutes
-                fixed_assignments[p.id] = Assignment(
-                    program_id=p.id,
-                    venue_id=entry.venue_id,
-                    day_id=entry.fest_day_id,
-                    start_slot_index=matched_slot.slot_index,
-                    end_slot_index=matched_slot.slot_index + e_dur_slots,
-                    start_minute=start_min,
-                    end_minute=end_min,
-                )
+            d_idx = day_idx_by_id.get(entry.fest_day_id)
+            if d_idx is not None and entry.venue_id:
+                s_min = d_idx * 1440 + _to_minutes(entry.start_time)
+                e_dur = max(1, int(entry.duration_minutes or dur))
+                dur = e_dur
+                prog_windows = [fs.AvailabilityWindow(s_min, s_min + e_dur)]
+                eligible_venues = frozenset({str(entry.venue_id)})
             else:
                 warnings.append(
-                    f"Existing entry for '{p.title}' is off-grid or missing a venue and could not be pinned."
+                    f"Existing entry for '{p.title}' lacks an active Fest Day or Venue and could not be pinned."
                 )
 
-    problem = ScheduleProblem(
-        programs=program_specs,
-        venues=venue_specs,
-        slots=slots,
-        slot_minutes=slot_minutes,
-        fixed_assignments=fixed_assignments,
+        if not prog_windows:
+            es_daily = _to_minutes(p.earliest_start_time) if p.earliest_start_time else 0
+            lf_daily = _to_minutes(p.latest_end_time) if p.latest_end_time else 1440
+            for idx, day in enumerate(fest_days):
+                offset = idx * 1440
+                ds = max(_to_minutes(day.start_time or time(9, 0)), es_daily)
+                de = min(_to_minutes(day.end_time or time(17, 0)), lf_daily)
+                if de > ds:
+                    prog_windows.append(fs.AvailabilityWindow(offset + ds, offset + de))
+
+        fs_programs.append(
+            fs.Program(
+                id=str(p.id),
+                name=p.title,
+                duration=dur,
+                eligible_venue_ids=eligible_venues,
+                participant_ids=frozenset(student_ids),
+                team_ids=frozenset(team_ids),
+                required_capacity=needed_cap,
+                program_type='general' if p.is_general else ('group' if p.is_group else 'individual'),
+                non_stage=p.non_stage,
+                availability=tuple(prog_windows),
+            )
+        )
+
+    problem = fs.SchedulingProblem(
+        festival=festival,
+        programs=fs_programs,
+        venues=fs_venues,
+        participants=fs_participants,
+        teams=fs_teams,
+        transitions=transitions,
     )
-    return problem, day_by_id, slot_by_idx, warnings
+    return problem, fest_days, day_by_idx, prog_by_id, warnings
+
+
+def _save_run_report(
+    madrasa: Madrasa,
+    solver_result: fs.SolverResult,
+    validation_summary: str,
+    is_validated: bool,
+    extra_warnings: list[str] | None = None,
+) -> None:
+    stats = solver_result.statistics
+    stats_payload = {
+        'elapsed_seconds': round(stats.elapsed_seconds, 4),
+        'nodes_explored': stats.nodes_explored,
+        'backtracks': stats.backtracks,
+        'pruned_candidates': stats.pruned_candidates,
+        'propagation_operations': stats.propagation_operations,
+        'max_depth': stats.max_depth,
+        'total_candidates': stats.total_candidates,
+        'peak_memory_kb': round(stats.peak_memory_kb, 1),
+    }
+    exp = solver_result.explanation
+    exp_payload = {}
+    if exp is not None:
+        exp_payload = {
+            'conflicting_program_ids': exp.conflicting_program_ids,
+            'involved_participants': exp.involved_participants,
+            'involved_teams': exp.involved_teams,
+            'involved_venues': exp.involved_venues,
+            'constraint_summary': exp.constraint_summary,
+            'human_readable': exp.human_readable,
+            'reduced_problem_program_count': exp.reduced_problem_program_count,
+            'reduced_subproblem_infeasible': exp.reduced_subproblem_infeasible,
+            'minimality_verified': exp.minimality_verified,
+            'minimality_check_details': exp.minimality_check_details,
+            'explanation_budget_exhausted': exp.explanation_budget_exhausted,
+        }
+    all_warnings = list(extra_warnings or []) + list(solver_result.warnings)
+    ScheduleRunReport.objects.update_or_create(
+        madrasa=madrasa,
+        defaults={
+            'status': solver_result.status.value,
+            'message': solver_result.message,
+            'is_validated': is_validated,
+            'validation_summary': validation_summary,
+            'stats_json': stats_payload,
+            'explanation_json': exp_payload,
+            'warnings_json': all_warnings,
+        },
+    )
 
 
 def auto_generate_schedule(
@@ -426,21 +506,14 @@ def auto_generate_schedule(
     replace_existing: bool = False,
     max_nodes: int = 150_000,
     time_limit_seconds: float = 10.0,
+    time_step_minutes: int = 1,
 ) -> dict[str, Any]:
-    """Run the constraint-based scheduler for ``madrasa`` and save valid results atomically.
-
-    Never overwrites existing schedule entries unless ``replace_existing=True`` and
-    a completely valid (0 hard-violation) schedule is produced and independently
-    validated.
-    """
+    """Run ``festival_scheduler.FestivalSolver`` and persist valid schedules atomically."""
     existing_count = ScheduleEntry.objects.filter(fest_day__madrasa=madrasa).count()
-    if existing_count > 0 and not replace_existing:
-        keep_existing = True
-    else:
-        keep_existing = False
+    keep_existing = existing_count > 0 and not replace_existing
 
-    fest_days = FestDay.objects.filter(madrasa=madrasa, is_active=True)
-    if not fest_days.exists():
+    fest_days_qs = FestDay.objects.filter(madrasa=madrasa, is_active=True)
+    if not fest_days_qs.exists():
         return {
             'ok': False,
             'status': 'invalid_setup',
@@ -455,7 +528,7 @@ def auto_generate_schedule(
             'result': None,
         }
 
-    problem, day_by_id, _slot_by_idx, warnings = build_problem_for_madrasa(
+    problem, fest_days, day_by_idx, _prog_by_id, warnings = build_problem_for_madrasa(
         madrasa, keep_existing_entries=keep_existing
     )
     if not problem.programs:
@@ -466,24 +539,33 @@ def auto_generate_schedule(
             'result': None,
         }
 
-    config = SolverConfig(
+    config = fs.SolverConfig(
         max_nodes=max_nodes,
-        time_limit_seconds=time_limit_seconds,
+        max_time_seconds=time_limit_seconds,
+        time_step_minutes=max(1, int(time_step_minutes)),
+        extract_minimal_explanation=True,
+        explanation_time_seconds=min(5.0, max(1.0, float(time_limit_seconds))),
         track_memory=False,
     )
-    scheduler = ConstraintScheduler(config)
-    result: ScheduleResult = scheduler.solve(problem)
+    result = fs.FestivalSolver.solve(problem, config)
 
-    if result.status != 'feasible' or not result.validation_report or not result.validation_report.is_valid:
+    if result.status != fs.SolverStatus.FEASIBLE or not result.schedule or not (result.validation and result.validation.is_valid):
+        _save_run_report(
+            madrasa=madrasa,
+            solver_result=result,
+            validation_summary=result.validation.summary if result.validation else '',
+            is_validated=False,
+            extra_warnings=warnings,
+        )
         return {
             'ok': False,
-            'status': result.status,
-            'message': result.explanation,
+            'status': result.status.value,
+            'message': result.message,
             'result': result,
             'warnings': warnings,
         }
 
-    # Save valid schedule atomically and mirror onto legacy Program fields
+    # Atomically save validated assignments back to Django ORM
     with transaction.atomic():
         if replace_existing:
             old_pids = list(
@@ -494,266 +576,161 @@ def auto_generate_schedule(
             if old_pids:
                 Program.objects.filter(pk__in=old_pids).update(scheduled_time=None, venue=None)
 
-        for pid, assignment in result.assignments.items():
+        for pid_str, assignment in result.schedule.assignments.items():
+            pid = int(pid_str)
             if keep_existing and ScheduleEntry.objects.filter(program_id=pid).exists():
                 continue
-            day = day_by_id[assignment.day_id]
-            start_t = _minutes_to_time(assignment.start_minute)
-            dur_mins = assignment.end_minute - assignment.start_minute
+            d_idx = assignment.start_time // 1440
+            local_start = assignment.start_time % 1440
+            day = day_by_idx[d_idx]
+            start_t = _minutes_to_time(local_start)
+            dur_mins = assignment.duration
+            venue_id = int(assignment.venue_id)
+
             ScheduleEntry.objects.update_or_create(
                 program_id=pid,
                 defaults={
                     'fest_day': day,
                     'start_time': start_t,
                     'duration_minutes': dur_mins,
-                    'venue_id': assignment.venue_id,
+                    'venue_id': venue_id,
                 },
             )
             dt = timezone.make_aware(datetime.combine(day.date, start_t))
-            Program.objects.filter(pk=pid).update(
-                scheduled_time=dt,
-                venue_id=assignment.venue_id,
-            )
+            Program.objects.filter(pk=pid).update(scheduled_time=dt, venue_id=venue_id)
 
+    _save_run_report(
+        madrasa=madrasa,
+        solver_result=result,
+        validation_summary=result.validation.summary,
+        is_validated=True,
+        extra_warnings=warnings,
+    )
     return {
         'ok': True,
-        'status': result.status,
-        'message': result.explanation,
+        'status': result.status.value,
+        'message': result.message,
         'result': result,
         'warnings': warnings,
     }
 
 
-def validate_madrasa_schedule(madrasa: Madrasa) -> ValidationReport:
-    """Independently validate all saved ScheduleEntry records for ``madrasa``.
+def _map_constraint_name(err: fs.ValidationErrorItem) -> str:
+    """Map core validator error codes cleanly onto dashboard/API categories."""
+    if err.constraint == 'venue_eligibility_and_capacity':
+        return 'venue_capacity' if 'capacity' in err.description.lower() else 'venue_eligibility'
+    if err.constraint == 'venue_overlap_changeover_and_setup':
+        return 'venue_overlap'
+    if err.constraint == 'participant_overlap_and_travel_time':
+        return 'participant_overlap'
+    if err.constraint == 'team_overlap':
+        return 'team_overlap'
+    if err.constraint == 'availability_windows_and_duration':
+        desc = err.description.lower()
+        if 'venue' in desc or 'horizon' in desc:
+            return 'venue_availability'
+        return 'program_availability'
+    if err.constraint == 'completeness_and_unknown_programs':
+        return 'missing_assignment'
+    return err.constraint
 
-    Supports arbitrary manual times/durations (even off-grid) and checks all
-    hard constraints: venue overlaps, participant overlaps, team overlaps,
-    venue capacity, duration validity, venue availability, program availability,
-    group consistency, and missing assignments.
-    """
-    problem, day_by_id, _slot_by_idx, _ = build_problem_for_madrasa(
+
+def validate_madrasa_schedule(madrasa: Madrasa) -> ValidationReport:
+    """Independently validate saved ``ScheduleEntry`` records via ``festival_scheduler.ScheduleValidator``."""
+    problem, _fest_days, day_by_idx, _prog_by_id, _ = build_problem_for_madrasa(
         madrasa, keep_existing_entries=False
     )
+    day_idx_by_id = {d.id: i for i, d in day_by_idx.items()}
+
     entries = list(
         ScheduleEntry.objects.filter(fest_day__madrasa=madrasa)
         .select_related('program', 'fest_day', 'venue')
         .prefetch_related('program__participants', 'program__general_teams')
     )
 
-    program_map = problem.program_map()
-    venue_map = problem.venue_map()
-    slot_lookup = {(s.day_id, s.start_minute): s for s in problem.slots}
-    avail_map = {
-        (va.venue_id, va.fest_day_id): va
-        for va in VenueAvailability.objects.filter(fest_day__madrasa=madrasa)
-    }
-
-    violations: list[Violation] = []
-    assigned_ids: set[int] = set()
-    parsed_entries: list[tuple[ScheduleEntry, int, int]] = []  # (entry, start_min, end_min)
+    assignments: dict[str, fs.ScheduledProgram] = {}
+    extra_violations: list[Violation] = []
+    scheduled_ids: set[int] = set()
 
     for entry in entries:
         pid = entry.program_id
-        prog_spec = program_map.get(pid)
-        if prog_spec is None:
+        d_idx = day_idx_by_id.get(entry.fest_day_id)
+        if d_idx is None:
+            extra_violations.append(
+                Violation(
+                    constraint='inactive_fest_day',
+                    program_ids=(pid,),
+                    description=f"'{entry.program.title}' is scheduled on inactive Fest Day '{entry.fest_day.name}'.",
+                )
+            )
             continue
-        assigned_ids.add(pid)
-        start_min = _to_minutes(entry.start_time)
-        dur = entry.duration_minutes or 0
-        end_min = start_min + dur
-        parsed_entries.append((entry, start_min, end_min))
+        if not entry.venue_id:
+            extra_violations.append(
+                Violation(
+                    constraint='missing_venue',
+                    program_ids=(pid,),
+                    description=f"'{entry.program.title}' has no venue assigned.",
+                )
+            )
+            continue
 
+        scheduled_ids.add(pid)
+        s_min = d_idx * 1440 + _to_minutes(entry.start_time)
+        dur = int(entry.duration_minutes or 0)
         if dur <= 0:
-            violations.append(
+            extra_violations.append(
                 Violation(
                     constraint='program_duration',
                     program_ids=(pid,),
                     description=f"'{entry.program.title}' has invalid duration ({dur} min).",
                 )
             )
+            continue
+        assignments[str(pid)] = fs.ScheduledProgram(
+            program_id=str(pid),
+            venue_id=str(entry.venue_id),
+            start_time=s_min,
+            end_time=s_min + dur,
+        )
 
-        if not entry.venue_id or entry.venue_id not in venue_map:
-            violations.append(
-                Violation(
-                    constraint='invalid_reference',
-                    program_ids=(pid,),
-                    description=f"'{entry.program.title}' has no valid venue assigned.",
-                )
-            )
+    # IMPORTANT: Also honor manual entry duration instead of template duration during validation
+    adjusted_programs = []
+    entry_dur_by_pid = {str(e.program_id): int(e.duration_minutes or 0) for e in entries if e.duration_minutes and e.duration_minutes > 0}
+    for p in problem.programs:
+        if p.id in entry_dur_by_pid and p.duration != entry_dur_by_pid[p.id]:
+            from dataclasses import replace
+            adjusted_programs.append(replace(p, duration=entry_dur_by_pid[p.id]))
         else:
-            venue_spec = venue_map[entry.venue_id]
-            needed = prog_spec.effective_participant_count
-            if needed > venue_spec.capacity:
-                violations.append(
-                    Violation(
-                        constraint='venue_capacity',
-                        program_ids=(pid,),
-                        description=(
-                            f"'{entry.program.title}' has {needed} participant(s), exceeding "
-                            f"'{venue_spec.name}' capacity ({venue_spec.capacity})."
-                        ),
-                    )
-                )
+            adjusted_programs.append(p)
+    val_problem = fs.SchedulingProblem(
+        festival=problem.festival,
+        programs=adjusted_programs,
+        venues=problem.venues,
+        participants=problem.participants,
+        teams=problem.teams,
+        transitions=problem.transitions,
+    )
 
-            # Venue availability check using exact times
-            va = avail_map.get((entry.venue_id, entry.fest_day_id))
-            day = day_by_id.get(entry.fest_day_id) or entry.fest_day
-            if va is not None:
-                if not va.is_available:
-                    violations.append(
-                        Violation(
-                            constraint='venue_availability',
-                            program_ids=(pid,),
-                            description=f"'{venue_spec.name}' is marked unavailable on {day.name}.",
-                        )
-                    )
-                elif start_min < _to_minutes(va.start_time) or end_min > _to_minutes(va.end_time):
-                    violations.append(
-                        Violation(
-                            constraint='venue_availability',
-                            program_ids=(pid,),
-                            description=(
-                                f"'{entry.program.title}' ({entry.start_time:%H:%M}–"
-                                f"{_minutes_to_time(end_min):%H:%M}) falls outside "
-                                f"'{venue_spec.name}' availability ({va.start_time:%H:%M}–{va.end_time:%H:%M})."
-                            ),
-                        )
-                    )
-            else:
-                v_obj = entry.venue
-                v_from = _to_minutes(v_obj.available_from) if v_obj.available_from else _to_minutes(day.start_time)
-                v_until = _to_minutes(v_obj.available_until) if v_obj.available_until else _to_minutes(day.end_time)
-                if start_min < v_from or end_min > v_until:
-                    violations.append(
-                        Violation(
-                            constraint='venue_availability',
-                            program_ids=(pid,),
-                            description=(
-                                f"'{entry.program.title}' falls outside '{venue_spec.name}' "
-                                f"operating window ({_minutes_to_time(v_from):%H:%M}–{_minutes_to_time(v_until):%H:%M})."
-                            ),
-                        )
-                    )
-
-        # Program availability check
-        if prog_spec.earliest_start_minute is not None and start_min < prog_spec.earliest_start_minute:
-            violations.append(
-                Violation(
-                    constraint='program_availability',
-                    program_ids=(pid,),
-                    description=(
-                        f"'{entry.program.title}' starts at {entry.start_time:%H:%M}, "
-                        f"earlier than allowed {_minutes_to_time(prog_spec.earliest_start_minute):%H:%M}."
-                    ),
-                )
-            )
-        if prog_spec.latest_end_minute is not None and end_min > prog_spec.latest_end_minute:
-            violations.append(
-                Violation(
-                    constraint='program_availability',
-                    program_ids=(pid,),
-                    description=(
-                        f"'{entry.program.title}' ends at {_minutes_to_time(end_min):%H:%M}, "
-                        f"later than allowed {_minutes_to_time(prog_spec.latest_end_minute):%H:%M}."
-                    ),
-                )
-            )
-
-    # Pairwise overlaps (venue, participant, team)
-    n = len(parsed_entries)
-    for i in range(n):
-        ea, sa, ea_end = parsed_entries[i]
-        pa = program_map[ea.program_id]
-        for j in range(i + 1, n):
-            eb, sb, eb_end = parsed_entries[j]
-            if ea.fest_day_id != eb.fest_day_id:
-                continue
-            if not (sa < eb_end and sb < ea_end):
-                continue
-            pb = program_map[eb.program_id]
-
-            if ea.venue_id and eb.venue_id and ea.venue_id == eb.venue_id:
-                violations.append(
-                    Violation(
-                        constraint='venue_overlap',
-                        program_ids=(ea.program_id, eb.program_id),
-                        description=(
-                            f"Venue clash at '{ea.venue.name}' on {ea.fest_day.name}: "
-                            f"'{ea.program.title}' and '{eb.program.title}' overlap."
-                        ),
-                    )
-                )
-
-            shared_students = pa.student_ids & pb.student_ids
-            if shared_students:
-                violations.append(
-                    Violation(
-                        constraint='participant_overlap',
-                        program_ids=(ea.program_id, eb.program_id),
-                        description=(
-                            f"Participant clash on {ea.fest_day.name}: '{ea.program.title}' and "
-                            f"'{eb.program.title}' share {len(shared_students)} student(s)."
-                        ),
-                    )
-                )
-
-            shared_teams = pa.team_ids & pb.team_ids
-            if shared_teams:
-                violations.append(
-                    Violation(
-                        constraint='team_overlap',
-                        program_ids=(ea.program_id, eb.program_id),
-                        description=(
-                            f"Team clash on {ea.fest_day.name}: '{ea.program.title}' and "
-                            f"'{eb.program.title}' share {len(shared_teams)} team(s)."
-                        ),
-                    )
-                )
-
-    unscheduled_ids = [p.program_id for p in problem.programs if p.program_id not in assigned_ids]
-    for pid in unscheduled_ids:
-        prog = program_map[pid]
+    val_res = fs.ScheduleValidator.validate(val_problem, fs.Schedule(assignments=assignments))
+    violations = list(extra_violations)
+    for item in val_res.errors:
+        mapped_pids = tuple(int(pid) for pid in item.program_ids if str(pid).isdigit())
         violations.append(
             Violation(
-                constraint='missing_assignment',
-                program_ids=(pid,),
-                description=f"Program '{prog.title}' is not scheduled yet.",
+                constraint=_map_constraint_name(item),
+                program_ids=mapped_pids,
+                description=item.description,
             )
         )
 
-    # Also evaluate soft metrics for entries aligned to slots
-    soft_assignments: list[Assignment] = []
-    for entry, start_min, end_min in parsed_entries:
-        slot = slot_lookup.get((entry.fest_day_id, start_min))
-        if slot and entry.venue_id:
-            dur_slots = max(1, math.ceil((end_min - start_min) / problem.slot_minutes))
-            soft_assignments.append(
-                Assignment(
-                    program_id=entry.program_id,
-                    venue_id=entry.venue_id,
-                    day_id=entry.fest_day_id,
-                    start_slot_index=slot.slot_index,
-                    end_slot_index=slot.slot_index + dur_slots,
-                    start_minute=start_min,
-                    end_minute=end_min,
-                )
-            )
-    soft_metrics = {}
-    if soft_assignments and problem.slots and problem.venues:
-        try:
-            from fest_scheduler.constraints import compile_problem, evaluate_soft_metrics
-            compiled = compile_problem(problem)
-            soft_metrics = evaluate_soft_metrics(compiled, soft_assignments)
-        except Exception:
-            soft_metrics = {}
-
     total = len(problem.programs)
-    scheduled = len(assigned_ids)
-    unscheduled = len(unscheduled_ids)
+    scheduled = len(scheduled_ids)
+    unscheduled = max(0, total - scheduled)
     hard_count = len(violations)
-    is_valid = (hard_count == 0 and unscheduled == 0 and total > 0)
+    is_valid = (hard_count == 0 and total > 0 and unscheduled == 0)
 
+    # Soft diagnostics
+    soft_metrics = _compute_soft_metrics(entries)
     if is_valid:
         summary = f"Validated: {scheduled}/{total} programs scheduled with 0 hard-constraint violations."
     else:
@@ -772,3 +749,37 @@ def validate_madrasa_schedule(madrasa: Madrasa) -> ValidationReport:
         is_valid=is_valid,
         summary=summary,
     )
+
+
+def _compute_soft_metrics(entries: list[ScheduleEntry]) -> dict[str, Any]:
+    """Compute lightweight gap & venue-balance metrics from scheduled entries."""
+    venue_counts: dict[int, int] = {}
+    student_events: dict[int, list[tuple[int, int]]] = {}
+    team_venues: dict[int, set[int]] = {}
+
+    for e in entries:
+        if e.venue_id:
+            venue_counts[e.venue_id] = venue_counts.get(e.venue_id, 0) + 1
+        s = _to_minutes(e.start_time)
+        en = s + int(e.duration_minutes or 0)
+        for st in e.program.participants.all():
+            student_events.setdefault(st.id, []).append((s, en))
+        for tm in e.program.general_teams.all():
+            if e.venue_id:
+                team_venues.setdefault(tm.id, set()).add(e.venue_id)
+
+    gaps = []
+    for evs in student_events.values():
+        evs.sort()
+        for k in range(len(evs) - 1):
+            gap = evs[k + 1][0] - evs[k][1]
+            if gap >= 0:
+                gaps.append(gap)
+
+    imbalance = (max(venue_counts.values()) - min(venue_counts.values())) if len(venue_counts) > 1 else 0
+    switches = sum(max(0, len(vs) - 1) for vs in team_venues.values())
+    return {
+        'participant_gap_minutes': min(gaps) if gaps else 0,
+        'team_venue_switches': switches,
+        'venue_utilization_imbalance': imbalance,
+    }

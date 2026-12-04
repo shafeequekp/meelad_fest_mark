@@ -1280,4 +1280,87 @@ class ConstraintSchedulerDjangoIntegrationTests(ScheduleDataMixin, TestCase):
         self.assertEqual(prog.earliest_start_time, time(10, 0))
         self.assertEqual(prog.latest_end_time, time(14, 0))
 
+    def test_changeover_travel_1min_precision_and_run_report_persistence(self):
+        from .models import ScheduleRunReport, VenueTransition
+
+        p1 = self.make_program('Qirath 23m', participants=[self.student_1])
+        p1.duration_minutes = 23
+        p1.save(update_fields=['duration_minutes'])
+        p2 = self.make_program('Essay 19m', participants=[self.student_1])
+        p2.duration_minutes = 19
+        p2.save(update_fields=['duration_minutes'])
+
+        self.venue_main.changeover_minutes = 10
+        self.venue_main.save(update_fields=['changeover_minutes'])
+
+        self.client.force_login(self.user)
+        # Save directional travel via UI endpoint
+        resp_vt = self.client.post(reverse('save_venue_transition'), {
+            'from_venue_id': self.venue_main.pk,
+            'to_venue_id': self.venue_annex.pk,
+            'travel_minutes': '12',
+        })
+        self.assertRedirects(resp_vt, reverse('schedule_dashboard'))
+        self.assertTrue(VenueTransition.objects.filter(
+            from_venue=self.venue_main, to_venue=self.venue_annex, travel_minutes=12
+        ).exists())
+
+        # Auto-schedule at exact 1-minute precision
+        resp = self.client.post(reverse('auto_schedule'), {
+            'mode': 'fill',
+            'time_step_minutes': '1',
+        })
+        self.assertRedirects(resp, reverse('schedule_dashboard'))
+
+        report = ScheduleRunReport.objects.get(madrasa=self.madrasa)
+        self.assertEqual(report.status, 'FEASIBLE')
+        self.assertTrue(report.is_validated)
+        self.assertGreaterEqual(report.stats_json.get('nodes_explored', 0), 2)
+
+        e1 = ScheduleEntry.objects.get(program=p1)
+        e2 = ScheduleEntry.objects.get(program=p2)
+        self.assertEqual(e1.duration_minutes, 23)
+        self.assertEqual(e2.duration_minutes, 19)
+
+        # Dashboard renders Solver-First Engine Verdict panel
+        html = self.client.get(reverse('schedule_dashboard')).content.decode()
+        self.assertIn('Solver-First Engine Verdict', html)
+        self.assertIn('FEASIBLE', html)
+
+    def test_infeasible_django_schedule_persists_verified_mus_explanation(self):
+        from .models import ScheduleRunReport
+
+        # Student 1 has 2 programs of 40m each restricted to 09:00-10:00 (only 60m available)
+        p1 = self.make_program('Conflict One', participants=[self.student_1])
+        p1.duration_minutes = 40
+        p1.earliest_start_time = time(9, 0)
+        p1.latest_end_time = time(10, 0)
+        p1.save()
+
+        p2 = self.make_program('Conflict Two', participants=[self.student_1])
+        p2.duration_minutes = 40
+        p2.earliest_start_time = time(9, 0)
+        p2.latest_end_time = time(10, 0)
+        p2.save()
+
+        p_ok = self.make_program('Unrelated Easy', participants=[self.student_2])
+        p_ok.duration_minutes = 20
+        p_ok.save()
+
+        self.client.force_login(self.user)
+        resp = self.client.post(reverse('auto_schedule'), {'mode': 'fill', 'time_step_minutes': '1'})
+        self.assertRedirects(resp, reverse('schedule_dashboard'))
+
+        report = ScheduleRunReport.objects.get(madrasa=self.madrasa)
+        self.assertEqual(report.status, 'PROVEN_INFEASIBLE')
+        self.assertFalse(report.is_validated)
+        exp = report.explanation_json
+        self.assertTrue(exp.get('minimality_verified'))
+        self.assertEqual(set(exp.get('conflicting_program_ids', [])), {str(p1.pk), str(p2.pk)})
+
+        html = self.client.get(reverse('schedule_dashboard')).content.decode()
+        self.assertIn('PROVEN_INFEASIBLE', html)
+        self.assertIn('Minimality Verified', html)
+
+
 

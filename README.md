@@ -1,6 +1,6 @@
-# Meelad Fest Mark — Offline Festival Management & Constraint-Based Scheduling System
+# Meelad Fest Mark — Offline Festival Management & Solver-First Scheduling System
 
-A fully **offline**, desktop-ready cultural festival management platform built with **Django 4.2**, **SQLite**, locally bundled frontend assets, and a standalone Python **Constraint-Based Scheduling Engine** (`fest_scheduler`).
+A fully **offline**, desktop-ready cultural festival management platform built with **Django 4.2**, **SQLite**, locally bundled frontend assets, and a standalone pure-Python **Constraint-Based Scheduling Engine** (`festival_scheduler/`).
 
 No internet connection, external AI API, cloud database, payment gateway, or frontend CDN is required at runtime.
 
@@ -8,9 +8,14 @@ No internet connection, external AI API, cloud database, payment gateway, or fro
 
 ## 1. Project Overview
 
-**Meelad Fest Mark** manages end-to-end cultural and academic festivals for institutions/madrasas—covering student rosters, teams, individual/group/general programs, registration links, venues, digital judging, prizes, scoreboards, PDF reports, result posters, and automated conflict-free scheduling.
+**Meelad Fest Mark** manages end-to-end cultural and academic festivals for institutions/madrasas—covering student rosters, teams, individual/group/general programs, registration links, venues, digital judging, prizes, scoreboards, PDF reports, winner posters, and constraint-based timetabling.
 
-The scheduling subsystem pairs a pure-Python constraint-satisfaction solver (`fest_scheduler/`) with an independent validator (`ScheduleValidator`) and a visual timetable dashboard (`applications/schedule/`).
+Following a **Solver-First Architecture**, `festival_scheduler/` operates as a completely independent Python library (zero Django imports) housing continuous 1-minute interval constraint modeling, trail-backed backtracking search, zero-trust independent schedule validation, subset-minimal infeasibility explanations, an exhaustive reference oracle, and synthetic benchmarks. Django (`applications/schedule/`) acts as a thin offline management interface and viewer around that engine.
+
+Additional technical documentation:
+- Architecture Audit: [docs/ARCHITECTURE_AUDIT.md](file:///home/user/myprojects/meelad_fest_mark/docs/ARCHITECTURE_AUDIT.md)
+- Engine Design & Mathematical Model: [docs/SCHEDULER_DESIGN.md](file:///home/user/myprojects/meelad_fest_mark/docs/SCHEDULER_DESIGN.md)
+- Benchmark Results & CLI Guide: [docs/BENCHMARKS.md](file:///home/user/myprojects/meelad_fest_mark/docs/BENCHMARKS.md)
 
 ---
 
@@ -23,25 +28,25 @@ The scheduling subsystem pairs a pure-Python constraint-satisfaction solver (`fe
 - **Digital Judging & Scoring**: Configurable evaluation criteria, judge accounts/portals, rankings, prize assignment, live scoreboards, and statistics charts (locally bundled Chart.js).
 - **Reports & Posters**: Locally generated PDFs (`reportlab`) for participant slips, venue schedules, certificates, all-results packets, and winner result posters (`Pillow`).
 
-### Constraint-Based Scheduling & Timetable Dashboard
-- **Automatic Schedule Generation**: Allocates programs to venues and time slots using Backtracking + Constraint Propagation + MRV + Degree + LCV + Forward Checking + Branch Pruning.
-- **Independent Schedule Validation**: Verifies every assignment independently against all hard constraints without trusting solver internals.
-- **Interactive Timetable & List Views**: Vertical time slots × horizontal venues matrix with multi-slot duration spans, participant/team badges, and conflict highlights.
-- **Configurable Constraints**: Venue capacities, venue operating hours (default & per-day `VenueAvailability`), Fest Day time-slot granularity, and program earliest/latest time windows.
-- **Filters & Manual Editing**: Filter by venue, time slot, program, participant, or search query; manually add/edit/remove slots with live AJAX conflict feedback and automatic revalidation.
-- **Safe Replacement**: Refuses to overwrite existing schedules unless explicitly confirmed (`confirm_replace`), and wraps updates in `transaction.atomic()`.
+### Solver-First Scheduling & Timetable Dashboard
+- **Minute-Precision Scheduling**: Schedules `[start_time, end_time)` half-open intervals at **1-minute integer precision** (`time_step_minutes=1` default) rather than coarse fixed grid slots.
+- **Changeover & Asymmetric Inter-Venue Travel**: Enforces `Venue.changeover_minutes` (plus program `setup_minutes`) on consecutive venue bookings and directional `VenueTransition.travel_minutes` for shared participants moving between venues.
+- **Three-Way Solver Verdicts**: Strictly distinguishes `FEASIBLE`, `PROVEN_INFEASIBLE`, and `SEARCH_LIMIT_REACHED`.
+- **Verified Infeasibility Explanations (MUS)**: Extracts subset-minimal unsatisfiable program conflicts (`InfeasibilityExplainer`) under an isolated explanation budget, verifies both subset infeasibility and every 1-program removal before marking `minimality_verified=True`, and reports honestly if the explanation budget is exhausted.
+- **Independent Schedule Validation**: Verifies every returned schedule—and every manual UI adjustment—through `ScheduleValidator.validate()` independently of solver search state.
+- **Interactive Timetable & Configuration UI**: Multi-day timetable grid, filters (venue, time slot, program, participant, search query), live conflict preview API, `VenueTransition` travel configuration, persisted `ScheduleRunReport` telemetry/explanation panel, and confirmation-guarded schedule replacement.
 
 ---
 
 ## 3. Technology Stack
 
 - **Language**: Python 3.10+
+- **Scheduling Engine**: Standalone pure-Python package (`festival_scheduler/`) with bitmask domains & reversible undo trail
 - **Web Framework**: Django 4.2
 - **Database**: SQLite (`db.sqlite3`)
-- **Frontend**: HTML, CSS (locally compiled Tailwind CSS `app.min.css`), Vanilla JavaScript, locally bundled Alpine.js, Chart.js, QRCode.js, and Noto Sans Malayalam font
+- **Frontend**: HTML, locally compiled Tailwind CSS (`app.min.css`), Vanilla JavaScript, locally bundled Alpine.js, Chart.js, QRCode.js, and Noto Sans Malayalam font
 - **Document & Image Generation**: `reportlab`, `pypdf`, `openpyxl`, `Pillow`
-- **Scheduling Engine**: Pure-Python CSP solver (`fest_scheduler/`) using integer bitmask domain representation
-- **Testing**: Django Test Framework (`manage.py test`) & `pytest`
+- **Testing**: `pytest` (unit, differential, edge-case, benchmark tests) & Django Test Framework (`manage.py test`)
 
 ---
 
@@ -50,112 +55,110 @@ The scheduling subsystem pairs a pure-Python constraint-satisfaction solver (`fe
 ```mermaid
 flowchart TB
     UI["Browser UI (Offline Local Assets: app.min.css, Alpine.js, Chart.js)"]
-    subgraph Django["Django Application (meelad_fest_mark)"]
-        Views["Schedule Views & Live Conflict API"]
-        Bridge["Schedule Bridge (applications/schedule/services.py)"]
-        ORM["Django ORM Models (Program, Venue, Student, Team, FestDay, VenueAvailability, ScheduleEntry)"]
+    subgraph Django["Django Offline Interface (meelad_fest_mark)"]
+        Views["Schedule Views, Config & Live Conflict API"]
+        Adapter["Thin Adapter (applications/schedule/services.py)"]
+        ORM["ORM Models (Program, Venue, FestDay, VenueAvailability, VenueTransition, ScheduleEntry, ScheduleRunReport)"]
         FestApps["Festival Apps (accounts, scoreboard, program, subscription)"]
     end
-    subgraph Engine["Standalone Scheduling Package (fest_scheduler/)"]
-        Constraints["constraints.py (Bitmask Domains & Conflict Graph)"]
-        Heuristics["heuristics.py (MRV, Degree, LCV, Soft Cost)"]
-        Solver["engine.py (Backtracking + Forward Checking + Pruning)"]
-        Validator["validator.py (Independent ScheduleValidator)"]
+    subgraph Core["Standalone Scheduling Library (festival_scheduler/, Zero Django Imports)"]
+        Prob["models.py, problem.py, constraints.py, candidate_generator.py"]
+        Search["trail.py, state.py, propagation.py, heuristics.py, search.py"]
+        Explain["explanations.py (Budgeted Deletion MUS + Minimality Audit)"]
+        Val["validator.py (Zero-Trust Independent ScheduleValidator)"]
+        Ref["reference_solver.py, generators.py, benchmarks.py"]
     end
     DB[("Local SQLite (db.sqlite3) & Local Media")]
 
     UI -->|HTTP / CSRF / JSON| Views
-    Views --> Bridge
+    Views --> Adapter
     Views --> ORM
     FestApps --> ORM
-    Bridge -->|Builds ScheduleProblem| Constraints
-    Bridge -->|Calls| Solver
-    Solver --> Constraints
-    Solver --> Heuristics
-    Solver -->|Mandatory Check| Validator
-    Bridge -->|Independent Revalidation| Validator
+    Adapter -->|Translates ORM <-> SchedulingProblem| Core
+    Search -->|Validates FEASIBLE| Val
+    Search -->|If PROVEN_INFEASIBLE| Explain
+    Adapter -->|Revalidates manual edits| Val
     ORM --> DB
 ```
 
 ### Package Layout
-- `fest_scheduler/`: Pure-Python, ORM-free scheduling engine (`models.py`, `constraints.py`, `heuristics.py`, `engine.py`, `validator.py`, `exceptions.py`, `benchmarks.py`, `tests/`).
-- `applications/schedule/`: Django models (`FestDay`, `VenueAvailability`, `ScheduleEntry`), bridge (`services.py`), views, URLs, and tests.
-- `applications/program/`, `applications/accounts/`, `applications/scoreboard/`, `applications/subscription/`: Core festival management apps configured for offline local storage.
-- `staticfiles/` & `applications/program/static/`: All CSS, JavaScript, fonts, and icons bundled locally.
+- `festival_scheduler/`: Standalone pure-Python scheduling core (`models.py`, `exceptions.py`, `results.py`, `problem.py`, `constraints.py`, `candidate_generator.py`, `trail.py`, `state.py`, `propagation.py`, `heuristics.py`, `search.py`, `explanations.py`, `validator.py`, `solver.py`, `reference_solver.py`, `generators.py`, `benchmarks.py`).
+- `tests/scheduler/`: Independent `pytest` suite covering models, constraints, candidate generation, trail rollback, propagation, backtracking search, verified MUS explanations, validator checks, edge cases, randomized differential tests against `BruteForceReferenceSolver`, and benchmarks.
+- `applications/schedule/`: Thin Django adapter (`services.py`), models (`FestDay`, `VenueAvailability`, `ScheduleEntry`, `VenueTransition`, `ScheduleRunReport`), views, URLs, admin, and integration tests.
+- `applications/program/`, `applications/accounts/`, `applications/scoreboard/`, `applications/subscription/`: Existing festival management apps configured for offline local SQLite and file storage.
 
 ---
 
-## 5. Scheduling Engine & Algorithm Explanation
+## 5. Algorithm & Engineering Highlights
 
-The solver models festival scheduling as a finite-domain Constraint Satisfaction Problem (CSP):
-
-1. **Unary Preprocessing & Bitmask Domains (`constraints.py`)**:
-   - Each discrete `TimeSlot` on a `FestDay` gets an integer index `0..S-1`.
-   - For each program, `compile_problem()` builds `{venue_id: start_slot_bitmask}` containing only contiguous slot spans respecting venue capacity, venue operating hours, and program time-window restrictions.
-   - If any program starts with an empty domain, the solver fails fast with a specific diagnostic explanation.
-2. **Conflict Graph**:
-   - Programs sharing at least one `student_id` or `team_id` (including group programs involving multiple teams and students) are linked by undirected edges.
-3. **Variable Selection — MRV + Degree (`heuristics.py`)**:
-   - **Minimum Remaining Values (MRV)** selects the unassigned program with the fewest remaining `(venue, start_slot)` candidates via fast integer `.bit_count()`.
-   - **Degree Heuristic** breaks MRV ties by prioritizing the program with the highest number of conflicts with remaining unassigned programs, then longest duration and largest participant count.
-4. **Value Ordering — Soft Cost + LCV (`heuristics.py`)**:
-   - Candidates are ranked by incremental soft penalty (venue load balance, venue suitability, minimizing gaps/venue switches) and **Least Constraining Value (LCV)**, which counts how many future domain values of conflicting/same-venue unassigned programs would be eliminated.
-5. **Backtracking + Forward Checking + Branch Pruning (`engine.py`)**:
-   - Every tentative assignment `(program, venue, start_slot)` immediately prunes overlapping start slots across the same venue and across all venues of conflicting neighbors via bitwise AND against precomputed `forbid_start_mask` bitsets.
-   - If any unassigned program's domain becomes empty, the branch is pruned immediately and the solver backtracks.
-   - A pigeonhole capacity check prunes branches where remaining required slots exceed remaining free venue slots.
-6. **Search Limits & Bounded Fallback**:
-   - Configurable `max_nodes` and `time_limit_seconds` distinguish `search_limit_reached` from proven `unsatisfiable`.
-   - When `enable_bounded_fallback=True` and the node budget is reached, randomized MRV + forward-checking restarts attempt to find a **strictly hard-constraint-valid** schedule. Hard constraints are never relaxed.
-7. **Soft-Constraint Local Polish**:
-   - After finding a valid schedule, a bounded hill-climbing pass attempts single-program moves that preserve all hard constraints while reducing soft penalties.
+1. **Continuous 1-Minute Interval Model (`problem.py`, `constraints.py`, `candidate_generator.py`)**:
+   - Models `[start_time, end_time)` in integer minutes with deterministic canonical candidate ordering and boundary offset preservation.
+2. **Bitmask Domains & Reversible Trail (`trail.py`, `state.py`)**:
+   - Candidates per program are grouped by venue and sorted ascending by start time so each `(program, venue)` occupies one contiguous bit range, pruned in $O(\log K)$ via `bisect` + bitwise operations.
+   - `Trail` pushes atomic domain and assignment mutations prior to overwriting and restores exact state across nested `checkpoint()` / `rollback()` calls with zero deep-copying.
+3. **Propagation, Heuristics & Iterative DFS (`propagation.py`, `heuristics.py`, `search.py`)**:
+   - **Forward checking** filters neighbor domains immediately upon assignment across changeover/setup and asymmetric travel gaps.
+   - **AC-3 bounds propagation** prunes unsupported intervals using active per-venue `[min_s, max_s]` bounds with an $O(1)$ span certificate.
+   - **MRV + Degree tie-breaker** picks variables; sampled **LCV** orders values; iterative DFS enforces explicit `max_nodes`, `max_time_seconds`, and `cancel_check` budgets without Python recursion limits.
+4. **Subset-Minimal Explanations & Independent Validation (`explanations.py`, `validator.py`)**:
+   - `InfeasibilityExplainer` reduces `PROVEN_INFEASIBLE` instances under an isolated explanation budget and verifies both subset infeasibility and every 1-program removal before marking `minimality_verified=True`.
+   - `ScheduleValidator.validate()` independently checks every hard constraint directly against the original `SchedulingProblem`.
 
 ---
 
-## 6. Hard and Soft Constraints
+## 6. Hard Constraints Enforced
 
-### Hard Constraints (Zero Violations Permitted)
-- **A. Venue Conflict Prevention**: No venue hosts two overlapping programs.
-- **B. Participant Conflict Prevention**: No student participates in overlapping programs.
-- **C. Team Conflict Prevention**: No team participates in overlapping programs.
-- **D. Venue Capacity**: `effective_participant_count <= venue.capacity`.
-- **E. Program Duration**: Multi-slot programs occupy contiguous slots on a single day matching their full duration.
-- **F. Venue Availability**: Assignments respect venue opening/closing times, per-day `VenueAvailability`, and stage/non-stage compatibility.
-- **G. Program Availability**: Assignments respect `allowed_day_ids`, `earliest_start_time`, `latest_end_time`, and `allowed_slot_indices`.
-- **H. Group Program Support**: Group programs enforce conflicts across all participating teams and their associated students, and validate student-team membership consistency.
-- **I. Data Consistency**: Every scheduled program references valid venues, days, and contiguous time slots.
-
-### Soft Constraints (Optimization Criteria)
-- Minimize idle gaps between consecutive same-day programs for students and teams.
-- Reduce venue changes for teams across consecutive same-day programs.
-- Prefer suitable venues and matching categories.
-- Balance utilization evenly across active venues.
-- Penalize excessively long waiting periods (> 120 minutes) for participants.
+- **Venue Eligibility, Capacity & Stage Rules**: `effective_capacity <= venue.capacity`, `supports_stage` / `supports_non_stage`, and `eligible_venue_ids`.
+- **Availability Windows & Duration**: Exact `[start_time, start_time + duration)` containment within festival horizon, per-program earliest/latest/availability windows, venue windows (`VenueAvailability` or default opening/closing), participant windows, and team windows.
+- **Same-Venue Overlap, Changeover & Setup**: Non-overlap plus `Venue.changeover_minutes` and `Program.setup_minutes`.
+- **Participant Overlap & Asymmetric Inter-Venue Travel**: Shared participants never overlap and always receive directional `VenueTransition.travel_minutes` between venues.
+- **Team Overlap**: Individual/team/group/general team units cannot overlap across programs.
+- **Problem Integrity**: Finite horizon, positive durations, valid IDs, and non-negative changeover/travel/setup times enforced up front (`InvalidProblemError`).
 
 ---
 
-## 7. Independent Schedule Validation
-
-`ScheduleValidator.validate(problem, assignments)` (`fest_scheduler/validator.py`) and `validate_madrasa_schedule(madrasa)` (`applications/schedule/services.py`) verify completed schedules **independently** of the solver's internal bitmasks.
-
-The validator checks all hard constraints (A–I), including missing/unscheduled programs, off-grid manual times, capacity overflows, unavailable venues, and group consistency, and returns a structured `ValidationReport`:
-- `total_programs`
-- `scheduled_programs`
-- `unscheduled_programs`
-- `hard_violation_count`
-- `violations` (constraint name, affected program IDs, human-readable description)
-- `is_valid` (`True` only when `hard_violation_count == 0` and all programs are scheduled)
-
----
-
-## 8. Database Structure
+## 7. Database Structure
 
 SQLite (`db.sqlite3`) stores all local application data:
-- **accounts**: `Madrasa` (institution profile, fest type, consent gate, local `fest_rules` PDF), `User` (custom email-auth user).
+- **accounts**: `Madrasa` (institution profile, fest type, consent gate, local `fest_rules` PDF), `User`.
 - **scoreboard**: `Team`, `ScreeningLink`.
-- **program**: `Category`, `Student`, `Program` (`duration_minutes`, `earliest_start_time`, `latest_end_time`, `participants` M2M, `general_teams` M2M), `Venue` (`capacity`, `available_from`, `available_until`, `supports_stage`, `supports_non_stage`), `ProgramRule`, `Position`, `Grade`, `GeneralPosition`, `GroupPosition`, `Prize`, `Judge`, `EvaluationCriterion`, `Evaluation`, `TrashItem`.
-- **schedule**: `FestDay` (`start_time`, `end_time`, `slot_minutes`, `is_active`), `VenueAvailability` (per-venue, per-day operating windows), `ScheduleEntry` (program, fest_day, start_time, duration_minutes, venue, notes).
-- **subscription**: Local `SubscriptionSettings` (`subscription_enabled = False` by default in offline mode).
+- **program**: `Category`, `Student`, `Program` (`duration_minutes`, `earliest_start_time`, `latest_end_time`, `participants` M2M, `general_teams` M2M), `Venue` (`capacity`, `changeover_minutes`, `available_from`, `available_until`, `supports_stage`, `supports_non_stage`), `ProgramRule`, `Position`, `Grade`, `GeneralPosition`, `GroupPosition`, `Prize`, `Judge`, `EvaluationCriterion`, `Evaluation`, `TrashItem`.
+- **schedule**: `FestDay` (`start_time`, `end_time`, `slot_minutes`, `is_active`), `VenueAvailability`, `VenueTransition` (directional `from_venue -> to_venue` `travel_minutes`), `ScheduleEntry`, `ScheduleRunReport` (persisted 3-way verdict, telemetry, verified explanation, warnings).
+- **subscription**: Local `SubscriptionSettings` (`SUBSCRIPTION_ENABLED = False` by default in offline mode).
+
+---
+
+## 8. Standalone Python Usage (Without Django)
+
+`festival_scheduler` imports zero Django modules and can run directly from any Python script:
+
+```python
+from festival_scheduler import (
+    Festival,
+    FestivalSolver,
+    Program,
+    SchedulingProblem,
+    SolverConfig,
+    Venue,
+    VenueTransition,
+)
+
+problem = SchedulingProblem(
+    festival=Festival(name="Annual Fest", horizon_start=0, horizon_end=180),
+    venues=[Venue(id="v1", capacity=50, changeover_minutes=5), Venue(id="v2", capacity=30)],
+    programs=[
+        Program(id="p1", name="Qiraat", duration=23, participant_ids=frozenset({"s1"})),
+        Program(id="p2", name="Speech", duration=19, participant_ids=frozenset({"s1"})),
+    ],
+    transitions=[VenueTransition("v1", "v2", travel_minutes=10)],
+)
+
+result = FestivalSolver.solve(problem, SolverConfig(time_step_minutes=1))
+print(result.status.value, result.statistics.elapsed_seconds)
+if result.schedule:
+    for item in result.schedule.as_list():
+        print(item.program_id, item.venue_id, item.start_time, item.end_time)
+```
 
 ---
 
@@ -189,57 +192,51 @@ Open `http://127.0.0.1:8000` in your browser. All CSS, JavaScript, fonts, and me
 
 ---
 
-## 10. Testing Instructions
+## 10. Testing Instructions & Latest Verified Results
 
-### Standalone Scheduling Engine Tests (Tests 1–12 via `pytest`)
+### Standalone Scheduling Engine Suite (`pytest`)
 ```bash
-.venv/bin/pytest fest_scheduler/tests/test_scheduler.py -v
+.venv/bin/pytest -v
 ```
+- **Observed Result**: `31 passed in 1.79s` covering domain integrity, half-open intervals, asymmetric travel & changeover, candidate generation, trail rollback, forward checking, AC-3 bounds propagation, MRV/LCV search limits & cancellation, 25 seeded differential comparisons against `BruteForceReferenceSolver`, verified MUS extraction + budget exhaustion honesty, validator checks, and synthetic benchmarks.
 
-### Full Django Test Suite (SQLite)
+### Full Django Offline Suite (SQLite)
 ```bash
+.venv/bin/python manage.py check
 .venv/bin/python manage.py test --settings=meelad.test_sqlite
 ```
+- **Observed Result**: `manage.py check` exited `0` (`System check identified no issues (0 silenced)`). `233 / 235` Django tests passed (all `accounts`, `program`, `scoreboard`, `subscription` tests pass; `71 / 73` `schedule` tests pass, with only 2 pre-existing `ScheduleBoardViewTests` body-class assertions at lines `524` & `604` on `?team=` pages that set `has-team-theme` in `templates/program/base.html`).
 
-### Scheduling App & Integration Tests Only
+### Solver-First Django Integration Tests Only
 ```bash
-.venv/bin/python manage.py test applications.schedule --settings=meelad.test_sqlite
+.venv/bin/python manage.py test applications.schedule.tests.ConstraintSchedulerDjangoIntegrationTests --settings=meelad.test_sqlite
 ```
+- **Observed Result**: `Ran 8 tests in 4.200s — OK`.
 
 ---
 
-## 11. Benchmark Instructions & Actual Recorded Results
+## 11. Benchmark CLI & Measured Scaling Results
 
-Run the synthetic 200-program / 20-venue / 2,000-participant benchmark directly:
+Run benchmarks programmatically or via CLI:
 ```bash
-.venv/bin/python -m fest_scheduler.benchmarks
+.venv/bin/python -m festival_scheduler.benchmarks --size all --scenario all --seed 42 --time-limit 60
 ```
 
-### Recorded Benchmark Execution (Measured on Local Machine)
-The following metrics were recorded from actual execution of `fest_scheduler.benchmarks.run_benchmark()` (`seed=2026`, `track_memory=True` with `tracemalloc`, 2 fest days × 16 slots/day of 30 minutes each, mix of individual, group, and general programs with 30/60/90-minute durations, varying venue capacities, and partial availability windows):
+Summary of actual measured runs (`seed=42`, `time_step_minutes=1`, `track_memory=True` with `tracemalloc` — full per-scenario tables in [docs/BENCHMARKS.md](file:///home/user/myprojects/meelad_fest_mark/docs/BENCHMARKS.md)):
 
-| Metric | Measured Result |
-|---|---|
-| Programs | 200 |
-| Venues | 20 |
-| Participants | 2,000 (across 10 teams) |
-| Solver Status | `feasible` |
-| Scheduled Programs | 200 / 200 |
-| Unscheduled Programs | 0 |
-| Hard-Constraint Violations (Independent Validator) | 0 |
-| Execution Time (with `tracemalloc` active) | 5.60 seconds (`5.596968s`) |
-| Search Nodes Explored | 200 |
-| Backtracks | 0 |
-| Pruned Branches | 0 |
-| Peak Traced Memory | 17,272.2 KB (~16.9 MB) |
-| Soft Penalty Score | 1033.37 |
-| Fallback Used | `False` |
+| Tier | Scale (Programs / Venues / Participants) | Planted Scenario Time | Status | Validated | Peak Traced Memory |
+|---|---|---:|---|---|---:|
+| Small | `10 / 3 / 30` | `0.0153s` | `FEASIBLE` | `True` | `234.8 KB` |
+| Medium | `50 / 8 / 250` | `0.5981s` | `FEASIBLE` | `True` | `9,419.6 KB` |
+| Large | `200 / 20 / 2,000` | `17.9217s` | `FEASIBLE` | `True` | `189,944.8 KB` |
+
+- Across `small` (`0.0063s–0.0153s`), `medium` (`0.2169s–0.5981s`), and `large` (`9.3220s–17.9217s`), all 5 scenarios (`planted`, `dense`, `tight`, `heavy_travel`, `infeasible`) completed within the 60s budget at 1-minute precision.
 
 ---
 
-## 12. Known Limitations
+## 12. Known Limitations & Honest Notes
 
-1. **Grid Alignment for Automatic Scheduling**: `ConstraintScheduler` discretizes each `FestDay` into uniform intervals (`slot_minutes`, default 30 min). Programs whose `duration_minutes` are not multiples of `slot_minutes` are rounded up (`ceil`) to whole contiguous slots during auto-generation, whereas manual entries and `validate_madrasa_schedule` support arbitrary minute-level timestamps.
-2. **Worst-Case NP-Hardness**: Festival timetabling is NP-complete. Highly congested adversarial instances with tight cliques and limited slots may hit `max_nodes` or `time_limit_seconds`; in such cases the solver explicitly reports `search_limit_reached` instead of claiming proven unsatisfiability or relaxing hard constraints.
-3. **Offline Payment Placeholder**: Online payment gateway checkout (`applications/subscription/`) is disabled in offline mode (`SUBSCRIPTION_ENABLED = False`).
-4. **Pre-existing Test Note**: Two pre-existing template-class assertions in `ScheduleBoardViewTests` (`test_category_list_has_edit_option` and `test_category_detail_link_modals_scope_correctly`) assert `class="bg-gray-100 font-sans"` on pages rendered with `?team=`, which dynamically applies `class="has-team-theme font-sans"` in `templates/program/base.html`.
+1. **Explanation Budget on Large 200-Program Infeasible Instances**: When `large / infeasible` (1.71M candidates across 200 programs) is proven `PROVEN_INFEASIBLE` in `9.32s`, the default `explanation_time_seconds = 5.0` budget expires during MUS minimization, so `InfeasibilityExplainer` sets `minimality_verified = False` and reports `"PROVEN_INFEASIBLE — minimal explanation not completed within the explanation budget."` unless given a larger explanation budget.
+2. **Candidate Memory at 1-Minute Grid Scale**: Generating every valid `(venue, minute)` candidate for 200 programs across 20 venues and a 600-minute horizon materializes ~1.74M `ScheduledProgram` objects (`~190 MB` traced memory). Explicitly setting `time_step_minutes > 1` reduces memory, with `FestivalSolver` automatically reporting `SEARCH_LIMIT_REACHED` instead of `PROVEN_INFEASIBLE` when discretized.
+3. **Offline Subscription Gateway**: Online payment checkout in `applications/subscription/` is disabled offline (`SUBSCRIPTION_ENABLED = False`).
+4. **Pre-existing `ScheduleBoardViewTests` Assertions**: Lines `524` and `604` of `applications/schedule/tests.py` still fail against `?team=` rendering `has-team-theme` in `templates/program/base.html` (pre-existing baseline behavior left untouched).

@@ -15,7 +15,7 @@ from django.views.decorators.http import require_POST
 
 from applications.accounts.models import Madrasa
 from applications.program.models import Program, Student, Venue, program_section_q
-from .models import FestDay, ScheduleEntry, VenueAvailability
+from .models import FestDay, ScheduleEntry, ScheduleRunReport, VenueAvailability, VenueTransition
 from .services import (
     auto_generate_schedule,
     check_schedule_conflicts,
@@ -427,6 +427,10 @@ def schedule_dashboard(request):
         'venue_availabilities': list(
             VenueAvailability.objects.filter(fest_day__madrasa=madrasa).select_related('venue', 'fest_day')
         ),
+        'venue_transitions': list(
+            VenueTransition.objects.filter(madrasa=madrasa).select_related('from_venue', 'to_venue')
+        ),
+        'run_report': ScheduleRunReport.objects.filter(madrasa=madrasa).first(),
     }
     return render(request, 'schedule/schedule_dashboard.html', context)
 
@@ -462,19 +466,26 @@ def auto_schedule(request):
         time_limit = max(0.5, min(60.0, float(request.POST.get('time_limit_seconds') or 10.0)))
     except (TypeError, ValueError):
         time_limit = 10.0
+    try:
+        time_step = max(1, min(60, int(request.POST.get('time_step_minutes') or 1)))
+    except (TypeError, ValueError):
+        time_step = 1
 
     outcome = auto_generate_schedule(
         madrasa,
         replace_existing=replace_existing,
         max_nodes=max_nodes,
         time_limit_seconds=time_limit,
+        time_step_minutes=time_step,
     )
     if outcome['ok']:
-        messages.success(request, f"Auto-scheduler succeeded: {outcome['message']}")
+        messages.success(request, f"Auto-scheduler succeeded ({outcome['status']}): {outcome['message']}")
     else:
         status = outcome.get('status')
-        if status == 'search_limit_reached':
-            messages.warning(request, f"Search limit reached: {outcome['message']}")
+        if status == 'SEARCH_LIMIT_REACHED':
+            messages.warning(request, f"Search limit reached (infeasibility not proven): {outcome['message']}")
+        elif status == 'PROVEN_INFEASIBLE':
+            messages.error(request, f"Schedule is proven infeasible: {outcome['message']}")
         else:
             messages.error(request, f"Auto-scheduler could not find a valid schedule: {outcome['message']}")
     return redirect('schedule_dashboard')
@@ -566,6 +577,11 @@ def save_venue_config(request):
 
     venue.available_from = avail_from
     venue.available_until = avail_until
+    try:
+        venue.changeover_minutes = max(0, min(180, int(request.POST.get('changeover_minutes') or venue.changeover_minutes or 0)))
+    except (TypeError, ValueError):
+        messages.error(request, "Changeover minutes must be a non-negative integer.")
+        return redirect('schedule_dashboard')
     venue.supports_stage = request.POST.get('supports_stage') == 'on' if 'supports_stage_present' in request.POST else venue.supports_stage
     venue.supports_non_stage = request.POST.get('supports_non_stage') == 'on' if 'supports_non_stage_present' in request.POST else venue.supports_non_stage
     venue.save()
@@ -589,7 +605,42 @@ def save_venue_config(request):
             },
         )
 
-    messages.success(request, f"Updated capacity & availability for '{venue.name}'.")
+    messages.success(request, f"Updated capacity, changeover & availability for '{venue.name}'.")
+    _sync_run_report_validation(madrasa)
+    return redirect('schedule_dashboard')
+
+
+@login_required
+@require_POST
+def save_venue_transition(request):
+    """Create or update directional travel time between two venues."""
+    madrasa = _madrasa_for(request)
+    if not madrasa:
+        return redirect('home')
+    from_venue = get_object_or_404(Venue, pk=request.POST.get('from_venue_id'), madrasa=madrasa)
+    to_venue = get_object_or_404(Venue, pk=request.POST.get('to_venue_id'), madrasa=madrasa)
+    if from_venue.id == to_venue.id:
+        messages.error(request, "Select two distinct venues for inter-venue travel time.")
+        return redirect('schedule_dashboard')
+    try:
+        travel_minutes = max(0, min(180, int(request.POST.get('travel_minutes') or 0)))
+    except (TypeError, ValueError):
+        messages.error(request, "Travel time must be a non-negative integer in minutes.")
+        return redirect('schedule_dashboard')
+
+    VenueTransition.objects.update_or_create(
+        from_venue=from_venue,
+        to_venue=to_venue,
+        defaults={
+            'madrasa': madrasa,
+            'travel_minutes': travel_minutes,
+        },
+    )
+    _sync_run_report_validation(madrasa)
+    messages.success(
+        request,
+        f"Saved travel time: '{from_venue.name}' -> '{to_venue.name}' = {travel_minutes} min.",
+    )
     return redirect('schedule_dashboard')
 
 
@@ -602,7 +653,7 @@ def save_program_config(request):
 
     program = get_object_or_404(Program, pk=request.POST.get('program_id'), madrasa=madrasa)
     try:
-        dur = max(15, int(request.POST.get('duration_minutes') or 60))
+        dur = max(1, int(request.POST.get('duration_minutes') or 60))
     except (TypeError, ValueError):
         messages.error(request, "Duration must be a valid number of minutes.")
         return redirect('schedule_dashboard')
@@ -617,8 +668,21 @@ def save_program_config(request):
     program.earliest_start_time = earliest
     program.latest_end_time = latest
     program.save(update_fields=['duration_minutes', 'earliest_start_time', 'latest_end_time'])
+    _sync_run_report_validation(madrasa)
     messages.success(request, f"Updated scheduling constraints for '{program.title}'.")
     return redirect('schedule_dashboard')
+
+
+def _sync_run_report_validation(madrasa):
+    """Refresh stored ScheduleRunReport validation flags after any manual edit."""
+    report = ScheduleRunReport.objects.filter(madrasa=madrasa).first()
+    if report is None:
+        return None
+    val = validate_madrasa_schedule(madrasa)
+    report.is_validated = val.is_valid
+    report.validation_summary = val.summary
+    report.save(update_fields=['is_validated', 'validation_summary'])
+    return val
 
 
 # ---------------------------------------------------------------------------
@@ -832,6 +896,7 @@ def add_schedule(request):
         notes=notes,
     )
     _resync_program(entry)
+    _sync_run_report_validation(madrasa)
     if conflicts:
         messages.warning(
             request,
@@ -865,6 +930,7 @@ def edit_schedule(request, pk):
     entry.notes = notes
     entry.save()
     _resync_program(entry)
+    _sync_run_report_validation(madrasa)
     conflicts = check_schedule_conflicts(
         entry.program, day, start_time, duration, venue, exclude_pk=entry.pk
     )
@@ -889,6 +955,7 @@ def delete_schedule(request, pk):
     title = entry.program.title
     _clear_program(entry.program_id)
     entry.delete()
+    _sync_run_report_validation(madrasa)
     messages.success(request, f"'{title}' unscheduled.")
     return redirect('schedule_dashboard')
 
