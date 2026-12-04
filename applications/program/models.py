@@ -182,6 +182,20 @@ class TrashItem(models.Model):
 class Venue(DateBaseModel):
     name = models.CharField(max_length=255)
     description = models.CharField(max_length=255, null=True, blank=True)
+    capacity = models.PositiveIntegerField(
+        default=100,
+        help_text="Maximum participant capacity for this venue.",
+    )
+    available_from = models.TimeField(
+        null=True, blank=True,
+        help_text="Optional daily opening time for scheduling.",
+    )
+    available_until = models.TimeField(
+        null=True, blank=True,
+        help_text="Optional daily closing time for scheduling.",
+    )
+    supports_stage = models.BooleanField(default=True)
+    supports_non_stage = models.BooleanField(default=True)
     # Every venue belongs to the madrasa that created it so venue lists are
     # scoped per account and other madrasas' venues never leak.
     madrasa = models.ForeignKey(
@@ -218,6 +232,18 @@ class Program(DateBaseModel):
 
     venue = models.ForeignKey(Venue, on_delete=models.CASCADE, null=True, blank=True)
     scheduled_time = models.DateTimeField(null=True, blank=True)
+    duration_minutes = models.PositiveIntegerField(
+        default=60,
+        help_text="Expected duration in minutes for scheduling.",
+    )
+    earliest_start_time = models.TimeField(
+        null=True, blank=True,
+        help_text="Earliest allowed start time for scheduling (optional).",
+    )
+    latest_end_time = models.TimeField(
+        null=True, blank=True,
+        help_text="Latest allowed end time for scheduling (optional).",
+    )
     is_result_published = models.BooleanField(default=False)
     
     # Every program belongs to a madrasa. General (and group) programs get this

@@ -86,11 +86,19 @@
                     </div>
                     <span class="shrink-0 w-10 h-10 rounded-xl bg-indigo-50 flex items-center justify-center text-xl">📍</span>
                 </div>
-                <div class="mt-4 flex items-center gap-3">
+                <div class="mt-4 flex flex-wrap items-center gap-2">
                     <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-sm font-semibold">
                         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                         {{ sched_count }} scheduled
                     </span>
+                    <span class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold">
+                        Cap: {{ venue.capacity }}
+                    </span>
+                    {% if venue.available_from or venue.available_until %}
+                    <span class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-600 text-xs font-medium">
+                        {{ venue.available_from|time:"g:i A"|default:"Start" }}–{{ venue.available_until|time:"g:i A"|default:"End" }}
+                    </span>
+                    {% endif %}
                 </div>
             </div>
             <div class="px-5 py-3 bg-gray-50 border-t border-gray-100 flex items-center justify-between gap-2">
@@ -100,7 +108,7 @@
                     View Details
                 </a>
                 <div class="flex gap-1">
-                    <button onclick="openEditVenueModal({{ venue.id }}, '{{ venue.name|escapejs }}', '{{ venue.description|escapejs }}')"
+                    <button onclick="openEditVenueModal({{ venue.id }}, '{{ venue.name|escapejs }}', '{{ venue.description|escapejs }}', '{{ venue.capacity }}', '{{ venue.available_from|time:"H:i"|default:"" }}', '{{ venue.available_until|time:"H:i"|default:"" }}')"
                         class="p-2 text-gray-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition" title="Edit venue" aria-label="Edit venue">
                         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 012.828 0L21 4a2 2 0 01-2.828 2.828L12 13l-4 1 1-4z"/></svg>
                     </button>
@@ -150,8 +158,22 @@
             </div>
             <div>
                 <label for="venue-description" class="mb-1 block text-sm font-medium text-gray-700">Description <span class="text-gray-400 font-normal">(optional)</span></label>
-                <textarea id="venue-description" name="description" rows="3" placeholder="e.g. Capacity 200, ground floor"
+                <textarea id="venue-description" name="description" rows="2" placeholder="e.g. Ground floor hall"
                     class="mt-1 form-input resize-none"></textarea>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <div>
+                    <label for="venue-capacity" class="mb-1 block text-xs font-medium text-gray-700">Capacity</label>
+                    <input id="venue-capacity" type="number" name="capacity" min="1" value="100" class="mt-1 form-input">
+                </div>
+                <div>
+                    <label for="venue-from" class="mb-1 block text-xs font-medium text-gray-700">Opens</label>
+                    <input id="venue-from" type="time" name="available_from" class="mt-1 form-input">
+                </div>
+                <div>
+                    <label for="venue-until" class="mb-1 block text-xs font-medium text-gray-700">Closes</label>
+                    <input id="venue-until" type="time" name="available_until" class="mt-1 form-input">
+                </div>
             </div>
             <div class="flex justify-end gap-2 pt-2">
                 <button type="button" onclick="closePanel('addVenueModal')"
@@ -183,8 +205,25 @@
             </div>
             <div>
                 <label for="edit-venue-description" class="mb-1 block text-sm font-medium text-gray-700">Description <span class="text-gray-400 font-normal">(optional)</span></label>
-                <textarea id="edit-venue-description" name="description" rows="3"
+                <textarea id="edit-venue-description" name="description" rows="2"
                     class="mt-1 w-full rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-gray-900 outline-none ring-amber-200 focus:ring resize-none"></textarea>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <div>
+                    <label for="edit-venue-capacity" class="mb-1 block text-xs font-medium text-gray-700">Capacity</label>
+                    <input id="edit-venue-capacity" type="number" name="capacity" min="1" value="100"
+                        class="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-gray-900 outline-none ring-amber-200 focus:ring">
+                </div>
+                <div>
+                    <label for="edit-venue-from" class="mb-1 block text-xs font-medium text-gray-700">Opens</label>
+                    <input id="edit-venue-from" type="time" name="available_from"
+                        class="mt-1 w-full rounded-xl border border-gray-300 bg-white px-2 py-2 text-gray-900 outline-none ring-amber-200 focus:ring">
+                </div>
+                <div>
+                    <label for="edit-venue-until" class="mb-1 block text-xs font-medium text-gray-700">Closes</label>
+                    <input id="edit-venue-until" type="time" name="available_until"
+                        class="mt-1 w-full rounded-xl border border-gray-300 bg-white px-2 py-2 text-gray-900 outline-none ring-amber-200 focus:ring">
+                </div>
             </div>
             <div class="flex justify-end gap-2 pt-2">
                 <button type="button" onclick="closePanel('editVenueModal')"
@@ -217,16 +256,15 @@
             el.classList.remove('flex');
         }, 180);
     }
-    function openEditVenueModal(id, name, description) {
+    function openEditVenueModal(id, name, description, capacity, availFrom, availUntil) {
         var form = document.getElementById('editVenueForm');
-        /* The template renders the id-0 URL as the base; splice the real id
-           into /venues/<id>/edit/. (The old /\/d+\/$/ regex never matched
-           because the URL ends with /edit/ — the form always posted to id 0
-           and 404'd.) */
         var base = form.getAttribute('data-base-action') || form.action;
         form.action = base.replace('/venues/0/edit/', '/venues/' + id + '/edit/');
         document.getElementById('edit-venue-name').value = name;
         document.getElementById('edit-venue-description').value = description;
+        document.getElementById('edit-venue-capacity').value = capacity || 100;
+        document.getElementById('edit-venue-from').value = availFrom || '';
+        document.getElementById('edit-venue-until').value = availUntil || '';
         openPanel('editVenueModal');
     }
     document.addEventListener('click', function (e) {

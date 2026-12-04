@@ -7,7 +7,6 @@
 <title>Student Program Registration Form</title>
   {% include '_head_meta.html' %}
 <link rel="stylesheet" href="{% static 'program/css/app.min.css' %}?v=5">
-<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
 <style>
   .progress-bar { height: 5px; background-color: #4338ca; transition: width 0.3s ease-in-out; }
   .form-step { transition: all 0.5s ease; }
@@ -157,160 +156,185 @@ showStep(currentStep);
 // signup; a both-section fest keeps the manual "Select gender" behaviour.
 const defaultGender = "{% if is_boys_only %}male{% elif is_girls_only %}female{% endif %}";
 
-// Load categories when team changes
-$('#teamSelect').change(function() {
-  let teamId = $(this).val();
-  if (!teamId || !madrasaId) return;
+const teamSelectEl = document.getElementById('teamSelect');
+const genderSelectEl = document.getElementById('genderSelect');
+const categorySelectEl = document.getElementById('categorySelect');
+const studentSelectEl = document.getElementById('studentSelect');
+const programsContainerEl = document.getElementById('programsContainer');
+const multiStepFormEl = document.getElementById('multiStepForm');
 
-  if (defaultGender) {
-    // Single-section fest: gender stays locked to the fest's section.
-    $('#genderSelect').val(defaultGender);
-  } else {
-    $('#genderSelect').prop('disabled', false).val('');
-  }
-  $('#categorySelect').empty().append('<option value="" disabled selected>Select category</option>').prop('disabled', true);
-  $('#studentSelect').empty().append('<option value="" disabled selected>Select student</option>').prop('disabled', true);
-  $('#programsContainer').empty();
-
-  $.getJSON("{% url 'load_categories' %}", {team: teamId, madrasa_id: madrasaId}, function(data){
-    let cat = $('#categorySelect');
-    data.forEach(c => cat.append(`<option value="${c.id}">${c.name}</option>`));
-    cat.prop('disabled', false);
+function fetchJson(url, params) {
+  const qs = new URLSearchParams(params).toString();
+  return fetch(`${url}?${qs}`, { credentials: 'same-origin' }).then(r => {
+    if (!r.ok) throw new Error('Request failed');
+    return r.json();
   });
-});
+}
+
+// Load categories when team changes
+if (teamSelectEl) {
+  teamSelectEl.addEventListener('change', function() {
+    const teamId = this.value;
+    if (!teamId || !madrasaId) return;
+
+    if (defaultGender) {
+      genderSelectEl.value = defaultGender;
+    } else {
+      genderSelectEl.disabled = false;
+      genderSelectEl.value = '';
+    }
+    categorySelectEl.innerHTML = '<option value="" disabled selected>Select category</option>';
+    categorySelectEl.disabled = true;
+    studentSelectEl.innerHTML = '<option value="" disabled selected>Select student</option>';
+    studentSelectEl.disabled = true;
+    programsContainerEl.innerHTML = '';
+
+    fetchJson("{% url 'load_categories' %}", { team: teamId, madrasa_id: madrasaId })
+      .then(data => {
+        data.forEach(c => {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = c.name;
+          categorySelectEl.appendChild(opt);
+        });
+        categorySelectEl.disabled = false;
+      })
+      .catch(() => showToast('Could not load categories.', 'error'));
+  });
+}
 
 // Load students & programs when category or gender changes
-$('#categorySelect, #genderSelect').change(function(){
-  let categoryId = $('#categorySelect').val();
-  let gender = $('#genderSelect').val();
-  let teamId = $('#teamSelect').val();
-  if(!categoryId || !gender || !teamId) return;
+function onCategoryOrGenderChange() {
+  const categoryId = categorySelectEl.value;
+  const gender = genderSelectEl.value;
+  const teamId = teamSelectEl.value;
+  if (!categoryId || !gender || !teamId) return;
 
-  // Load students
-  $.getJSON("{% url 'load_students' %}", {category: categoryId, gender: gender, team: teamId}, function(data){
-    let stu = $('#studentSelect');
-    stu.empty().append('<option value="" disabled selected>Select student</option>');
-    data.forEach(s => stu.append(`<option value="${s.id}">${s.name}</option>`));
-    stu.prop('disabled', false);
-  });
+  fetchJson("{% url 'load_students' %}", { category: categoryId, gender: gender, team: teamId })
+    .then(data => {
+      studentSelectEl.innerHTML = '<option value="" disabled selected>Select student</option>';
+      data.forEach(s => {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.name;
+        studentSelectEl.appendChild(opt);
+      });
+      studentSelectEl.disabled = false;
+    })
+    .catch(() => showToast('Could not load students.', 'error'));
 
-  // Programs
-  $.getJSON("{% url 'load_programs' %}", {category: categoryId, gender: gender}, function(data){
-    let container = $('#programsContainer');
-    container.empty();
-    data.forEach(p => container.append(`<label class="mb-2 block"><input type="checkbox" name="programs" value="${p.id}" class="mr-2"> ${p.title}</label>`));
-  });
-});
+  fetchJson("{% url 'load_programs' %}", { category: categoryId, gender: gender })
+    .then(data => {
+      programsContainerEl.innerHTML = '';
+      data.forEach(p => {
+        const label = document.createElement('label');
+        label.className = 'mb-2 block';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.name = 'programs';
+        cb.value = p.id;
+        cb.className = 'mr-2';
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(' ' + p.title));
+        programsContainerEl.appendChild(label);
+      });
+    })
+    .catch(() => showToast('Could not load programs.', 'error'));
+}
 
+if (categorySelectEl) categorySelectEl.addEventListener('change', onCategoryOrGenderChange);
+if (genderSelectEl) genderSelectEl.addEventListener('change', onCategoryOrGenderChange);
 
-// Limit program selection
+// Limit program selection (delegated listener works for dynamically added checkboxes)
 const MAX_PROGRAMS = {{ max_programs|default:4 }};
 
-$('#programsContainer input[type="checkbox"]').on('change', function() {
-  const checkedCount = $('#programsContainer input[type="checkbox"]:checked').length;
-
-  if (checkedCount > MAX_PROGRAMS) {
-    showToast(`You can select up to ${MAX_PROGRAMS} programs only.`, 'warning');
-    this.checked = false; // uncheck the last one
-  }
-});
-
+if (programsContainerEl) {
+  programsContainerEl.addEventListener('change', function(e) {
+    if (e.target && e.target.type === 'checkbox') {
+      const checkedCount = programsContainerEl.querySelectorAll('input[type="checkbox"]:checked').length;
+      if (checkedCount > MAX_PROGRAMS) {
+        showToast(`You can select up to ${MAX_PROGRAMS} programs only.`, 'warning');
+        e.target.checked = false;
+      }
+    }
+  });
+}
 
 // Form submission
-$('#multiStepForm').submit(function(e){
-  e.preventDefault();
+if (multiStepFormEl) {
+  multiStepFormEl.addEventListener('submit', function(e) {
+    e.preventDefault();
 
-  if(!validateStep(currentStep)){
-    showToast('Please complete all required fields before submitting.', 'warning');
-    return;
-  }
-
-  const checkedPrograms = $('#programsContainer input[type="checkbox"]:checked').length;
-  if(checkedPrograms === 0){
-    showToast('Please select at least one program.', 'warning');
-    return;
-  }
-
-  if(checkedPrograms > MAX_PROGRAMS){
-    showToast(`You can select up to ${MAX_PROGRAMS} programs only.`, 'warning');
-    return;
-  }
-
-  const form = this;
-  window.MeeladLoader && MeeladLoader.form(form);
-
-  const studentId = $('#studentSelect').val();
-  const programIds = $('input[name="programs"]:checked').map(function(){
-    return $(this).val();
-  }).get();
-
-  $.ajax({
-    url: "{% url 'register_program' %}",
-    method: "POST",
-    data: {
-      csrfmiddlewaretoken: '{{ csrf_token }}',
-      student: studentId,
-      programs: programIds
-    },
-
-
-    {% comment %} success: function(response){
-      if(response.message === "success"){
-        const formContainer = $('#multiStepForm').closest('div');
-        formContainer.html(`
-          <div class="text-center py-10">
-            <h2 class="text-2xl font-bold mb-4 text-green-600">Thanks! Your programs were selected!</h2>
-            <a href="#" id="resetForm" class="text-indigo-600 underline hover:text-indigo-800">Submit another response or edit</a>
-          </div>
-        `);
-
-        $('#resetForm').click(function(e){
-          e.preventDefault();
-          location.reload();
-        });
-      } else {
-        showToast("Error registering program", 'error');
-      }
-    } {% endcomment %}
-
-    
-    success: function(response){
-      if(response.message === "success"){
-        const formContainer = $('#multiStepForm').closest('div');
-    
-        // Build a nice list of registered programs
-        const programList = response.programs.map(name => `<li>${name}</li>`).join('');
-    
-        formContainer.html(`
-          <div class="text-center py-10">
-            <h2 class="text-2xl font-bold mb-4 text-green-600">
-              Thanks! Your programs were selected!
-            </h2>
-            <ul class="text-gray-700 mb-4 list-disc list-inside">
-              ${programList}
-            </ul>
-            <a href="#" id="resetForm" class="text-indigo-600 underline hover:text-indigo-800">
-              Submit another response or edit
-            </a>
-          </div>
-        `);
-    
-        $('#resetForm').click(function(e){
-          e.preventDefault();
-          location.reload();
-        });
-      } else {
-        window.MeeladLoader && MeeladLoader.restore(form);
-        showToast("Error registering program", 'error');
-      }
-    },
-    error: function(){
-      window.MeeladLoader && MeeladLoader.restore(form);
-      showToast("Error registering program. Please try again.", 'error');
+    if (!validateStep(currentStep)) {
+      showToast('Please complete all required fields before submitting.', 'warning');
+      return;
     }
-    
+
+    const checkedNodes = Array.from(programsContainerEl.querySelectorAll('input[type="checkbox"]:checked'));
+    if (checkedNodes.length === 0) {
+      showToast('Please select at least one program.', 'warning');
+      return;
+    }
+
+    if (checkedNodes.length > MAX_PROGRAMS) {
+      showToast(`You can select up to ${MAX_PROGRAMS} programs only.`, 'warning');
+      return;
+    }
+
+    const form = this;
+    window.MeeladLoader && MeeladLoader.form(form);
+
+    const formData = new FormData();
+    formData.append('csrfmiddlewaretoken', '{{ csrf_token }}');
+    formData.append('student', studentSelectEl.value);
+    checkedNodes.forEach(cb => formData.append('programs[]', cb.value));
+    checkedNodes.forEach(cb => formData.append('programs', cb.value));
+
+    fetch("{% url 'register_program' %}", {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      body: formData,
+    })
+      .then(r => {
+        if (!r.ok) throw new Error('Request failed');
+        return r.json();
+      })
+      .then(response => {
+        if (response.message === "success") {
+          const formContainer = multiStepFormEl.parentElement;
+          const programList = response.programs.map(name => `<li>${name}</li>`).join('');
+          formContainer.innerHTML = `
+            <div class="text-center py-10">
+              <h2 class="text-2xl font-bold mb-4 text-green-600">
+                Thanks! Your programs were selected!
+              </h2>
+              <ul class="text-gray-700 mb-4 list-disc list-inside">
+                ${programList}
+              </ul>
+              <a href="#" id="resetForm" class="text-indigo-600 underline hover:text-indigo-800">
+                Submit another response or edit
+              </a>
+            </div>
+          `;
+          const resetBtn = document.getElementById('resetForm');
+          if (resetBtn) {
+            resetBtn.addEventListener('click', function(ev) {
+              ev.preventDefault();
+              location.reload();
+            });
+          }
+        } else {
+          window.MeeladLoader && MeeladLoader.restore(form);
+          showToast(response.details || "Error registering program", 'error');
+        }
+      })
+      .catch(() => {
+        window.MeeladLoader && MeeladLoader.restore(form);
+        showToast("Error registering program. Please try again.", 'error');
+      });
   });
-});
+}
 
 </script>
 

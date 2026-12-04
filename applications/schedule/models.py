@@ -1,3 +1,4 @@
+from datetime import time
 from django.db import models
 
 from utils.db import DateBaseModel
@@ -17,6 +18,18 @@ class FestDay(DateBaseModel):
     )
     name = models.CharField(max_length=120, help_text="e.g. Day 1, Opening Day")
     date = models.DateField()
+    start_time = models.TimeField(
+        default=time(9, 0),
+        help_text="Daily start time for scheduling time slots.",
+    )
+    end_time = models.TimeField(
+        default=time(17, 0),
+        help_text="Daily end time for scheduling time slots.",
+    )
+    slot_minutes = models.PositiveIntegerField(
+        default=30,
+        help_text="Time slot granularity in minutes (e.g. 15, 30, 60).",
+    )
     is_active = models.BooleanField(
         default=True,
         help_text="Inactive days are hidden from the schedule board.",
@@ -30,6 +43,30 @@ class FestDay(DateBaseModel):
 
     def __str__(self):
         return f'{self.name} — {self.date}'
+
+
+class VenueAvailability(DateBaseModel):
+    """Per-day operating window for a venue used by the scheduling engine."""
+
+    venue = models.ForeignKey(
+        Venue, on_delete=models.CASCADE, related_name='availabilities'
+    )
+    fest_day = models.ForeignKey(
+        FestDay, on_delete=models.CASCADE, related_name='venue_availabilities'
+    )
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    is_available = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['fest_day__date', 'venue__name']
+        unique_together = (('venue', 'fest_day'),)
+        verbose_name = 'Venue Availability'
+        verbose_name_plural = 'Venue Availabilities'
+
+    def __str__(self):
+        status = f"{self.start_time:%H:%M}–{self.end_time:%H:%M}" if self.is_available else "Unavailable"
+        return f"{self.venue.name} ({self.fest_day.name}): {status}"
 
 
 class ScheduleEntry(DateBaseModel):

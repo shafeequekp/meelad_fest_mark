@@ -4627,9 +4627,18 @@ def add_venue(request):
                 return JsonResponse({"ok": False, "error": "Venue name is required."}, status=400)
             messages.error(request, "Venue name is required.")
             return redirect("venue_list")
+        try:
+            capacity = max(1, int(request.POST.get("capacity") or 100))
+        except (TypeError, ValueError):
+            capacity = 100
+        avail_from = _parse_optional_time(request.POST.get("available_from"))
+        avail_until = _parse_optional_time(request.POST.get("available_until"))
         Venue.objects.create(
             name=name,
             description=request.POST.get("description") or None,
+            capacity=capacity,
+            available_from=avail_from,
+            available_until=avail_until,
             madrasa=request.user.madrasa,
         )
         if _is_ajax(request):
@@ -4640,6 +4649,18 @@ def add_venue(request):
             })
         messages.success(request, f"Venue '{name}' added successfully.")
         return redirect("venue_list")
+
+
+def _parse_optional_time(raw):
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%H:%M", "%H:%M:%S"):
+        try:
+            return datetime.strptime(raw, fmt).time()
+        except ValueError:
+            continue
+    return None
 
 
 @login_required
@@ -4654,6 +4675,15 @@ def edit_venue(request, venue_id):
             return redirect("venue_list")
         venue.name = name
         venue.description = request.POST.get("description") or None
+        if request.POST.get("capacity"):
+            try:
+                venue.capacity = max(1, int(request.POST.get("capacity")))
+            except (TypeError, ValueError):
+                pass
+        if "available_from" in request.POST:
+            venue.available_from = _parse_optional_time(request.POST.get("available_from"))
+        if "available_until" in request.POST:
+            venue.available_until = _parse_optional_time(request.POST.get("available_until"))
         venue.save()
         if _is_ajax(request):
             return JsonResponse({

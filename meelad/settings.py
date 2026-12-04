@@ -30,12 +30,17 @@ except ImportError:
 # See https://docs.djangoproject.com/en/4.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-0ezhyf7z%uni%mqiwtjnw6)%%_2ptm2tpg2u&$2d4bp5gua0kb'
+SECRET_KEY = os.getenv(
+    "SECRET_KEY",
+    "django-insecure-0ezhyf7z%uni%mqiwtjnw6)%%_2ptm2tpg2u&$2d4bp5gua0kb",
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.getenv("DEBUG", "1").lower() in ("1", "true", "yes")
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = [
+    h.strip() for h in os.getenv("ALLOWED_HOSTS", "127.0.0.1,localhost,*").split(",") if h.strip()
+]
 
 
 # Application definition
@@ -52,7 +57,6 @@ INSTALLED_APPS = [
     'applications.scoreboard',
     'applications.program',
     'applications.subscription',
-    'applications.aiassistant',
     'applications.schedule',
 ]
 
@@ -148,33 +152,11 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
 # ---------------------------------------------------------------------------
-# Cloudinary media storage
+# Local media & static storage (fully offline)
 # ---------------------------------------------------------------------------
-# All uploaded media (profile pictures, fest logos, sadr signatures, program
-# images, ...) is stored on Cloudinary and only the Cloudinary public id (the
-# "key") is kept in the database. Render's free tier has no persistent disk,
-# so files cannot live on the server.
-#
-# Every value below can be overridden through the environment, e.g.
-#   CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET
-CLOUDINARY_STORAGE = {
-    "CLOUD_NAME": os.getenv("CLOUDINARY_CLOUD_NAME"),
-    "API_KEY": os.getenv("CLOUDINARY_API_KEY"),
-    "API_SECRET": os.getenv("CLOUDINARY_API_SECRET"),
-    "SECURE": True,            # build https://res.cloudinary.com/... URLs
-    "MEDIA_TAG": "meelad_media",
-    # Keep DB keys clean, e.g. "madrasa_logos/x.jpg" (without the "/media/"
-    # PREFIX that the library applies by default when MEDIA_URL is used).
-    "PREFIX": "",
-}
-
-# "default" storage = Cloudinary, so every ImageField/FileField automatically
-# uploads to Cloudinary and stores only its public id.
-# "staticfiles" stays on WhiteNoise (no Cloudinary involvement, keeps the
-# existing collectstatic flow untouched).
 STORAGES = {
-    "default": {"BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage"},
-    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
 }
 
 # Default primary key field type
@@ -182,76 +164,13 @@ STORAGES = {
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-
-
-
-
-
-
-
-
-
-
-
-# # Cashfree config for prod
-CASHFREE_CLIENT_ID = os.getenv("CASHFREE_CLIENT_ID")
-CASHFREE_CLIENT_SECRET = os.getenv("CASHFREE_CLIENT_SECRET")
-CASHFREE_API_BASE = os.getenv("CASHFREE_API_BASE")
-CASHFREE_API_VERSION = os.getenv("CASHFREE_API_VERSION")
-# Example webhook secret (same as client secret or separate webhook secret from dashboard)
-CASHFREE_WEBHOOK_SECRET = os.getenv("CASHFREE_WEBHOOK_SECRET", CASHFREE_CLIENT_SECRET)
-
-
-# ## cashfree for testing
-# CASHFREE_CLIENT_ID = os.getenv("CASHFREE_CLIENT_ID", "TEST10879016c9eb7f0a0d2d4cb15fb761097801")
-# CASHFREE_CLIENT_SECRET = os.getenv("CASHFREE_CLIENT_SECRET", "cfsk_ma_test_cc81df8c2f0109453a734242b9fc77e8_5915bf9f")
-# CASHFREE_API_BASE = os.getenv("CASHFREE_API_BASE", "https://sandbox.cashfree.com/pg")  # sandbox; switch to https://api.cashfree.com/pg for production 
-# CASHFREE_API_VERSION = os.getenv("CASHFREE_API_VERSION", "2025-01-01")
-# # Example webhook secret (same as client secret or separate webhook secret from dashboard)
-# CASHFREE_WEBHOOK_SECRET = os.getenv("CASHFREE_WEBHOOK_SECRET", CASHFREE_CLIENT_SECRET)
-
-
 # ---------------------------------------------------------------------------
-# AI Assistant configuration
+# Subscription section control (disabled in offline mode by default)
 # ---------------------------------------------------------------------------
-# Shared secret between Django and the FastAPI AI service. Never expose to the
-# browser. Must be set via env in production.
-MEELAD_AI_SERVICE_TOKEN = os.getenv("MEELAD_AI_SERVICE_TOKEN", "dev-ai-service-token")
-# Base URL of the FastAPI AI service (the service that owns the LLM keys).
-MEELAD_AI_SERVICE_BASE_URL = os.getenv("MEELAD_AI_SERVICE_BASE_URL", "http://127.0.0.1:8100")
-# Timeout (seconds) for the Django -> AI-service chat call. Enforced as a
-# HARD total wall-clock deadline by the chat proxy, so it must stay below
-# the gunicorn worker --timeout (120 on Render) - otherwise the arbiter
-# aborts the worker mid-request and the browser gets an HTML 500.
-# Generous enough to cover a cold-booting free-tier service plus LLM latency.
-MEELAD_AI_CHAT_TIMEOUT = int(os.getenv("MEELAD_AI_CHAT_TIMEOUT", "110"))
-# Minimum seconds between background keep-alive pings to the AI service.
-# Render's free tier sleeps a service after ~15 min without inbound traffic;
-# pinging every 10 min while the site gets traffic keeps the service warm.
-MEELAD_AI_KEEPALIVE_INTERVAL = int(os.getenv("MEELAD_AI_KEEPALIVE_INTERVAL", "600"))
-
-
-
-
-# ---------------------------------------------------------------------------
-# Subscription section control
-# ---------------------------------------------------------------------------
-# Global app-level flag that controls whether the subscription section is
-# available on login for the entire web app. Default is False (disabled).
-# This is exposed to templates via the SUBSCRIPTION_ENABLED context
-# variable and checked in views to enforce the gate.
 SUBSCRIPTION_ENABLED = False
 
-# ---------------------------------------------------------------------------
-# Settings layer selection
-# ---------------------------------------------------------------------------
-# - MEELAD_ENV=production (Render / any deployed server) -> meelad/production.py
-# - otherwise: meelad/local.py (developer machine, gitignored) when it exists,
-#   otherwise meelad/production.py (fresh clones / CI / Render without the env var)
-if os.getenv("MEELAD_ENV", "").lower() in ("production", "prod"):
-    from .production import *
-else:
-    try:
-        from .local import *
-    except ImportError:
-        from .production import *
+# Optional machine-local overrides (gitignored)
+try:
+    from .local import *  # noqa: F401,F403
+except ImportError:
+    pass

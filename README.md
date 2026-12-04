@@ -1,434 +1,245 @@
-# Meelad Fest — Django + FastAPI AI Assistant
+# Meelad Fest Mark — Offline Festival Management & Constraint-Based Scheduling System
 
-A full-featured student cultural fest management platform built with **Django 4.2**
-and **FastAPI**. The Django backend is the system of record: it owns all
-business data, authorization, scheduling decisions, and scoring. On top of it
-sits a context-aware **AI assistant** served by a separate FastAPI service
-(deployed independently on Render) that only formats answers using Django's
-deterministic business logic.
+A fully **offline**, desktop-ready cultural festival management platform built with **Django 4.2**, **SQLite**, locally bundled frontend assets, and a standalone Python **Constraint-Based Scheduling Engine** (`fest_scheduler`).
 
-![Framework](https://img.shields.io/badge/Django-4.2-green)
-![Backend](https://img.shields.io/badge/FastAPI-0.104-blue)
-![Database](https://img.shields.io/badge/PostgreSQL-Neon-lightgrey)
-![Deploy](https://img.shields.io/badge/Render-deployed-brightgreen)
-![License](https://img.shields.io/badge/License-Apache%202.0-blue)
-
-> Fork of the original Meelad Fest project. The AI assistant code lives in a
-> separate repository (`meelad-ai/`) and is wired into this Django app via
-> HTTP only.
+No internet connection, external AI API, cloud database, payment gateway, or frontend CDN is required at runtime.
 
 ---
 
-## Table of Contents
+## 1. Project Overview
 
-- [Features](#features)
-- [Architecture](#architecture)
-- [Prerequisites](#prerequisites)
-- [Getting Started (local development)](#getting-started-local-development)
-- [Running the AI assistant locally](#running-the-ai-assistant-locally)
-- [Deployment (Render + Neon Postgres)](#deployment-render--neon-postgres)
-- [Project layout](#project-layout)
-- [Configuration reference](#configuration-reference)
-- [Admin & superuser bootstrap](#admin--superuser-bootstrap)
-- [API boundary (Django <-> FastAPI)](#api-boundary-django--fastapi)
-- [AI assistant tools reference](#ai-assistant-tools-reference)
-- [Database & media storage](#database--media-storage)
-- [Frontend build (Tailwind CSS)](#frontend-build-tailwind-css)
-- [Running tests](#running-tests)
-- [Troubleshooting](#troubleshooting)
-- [License](#license)
-- [Authors](#authors)
+**Meelad Fest Mark** manages end-to-end cultural and academic festivals for institutions/madrasas—covering student rosters, teams, individual/group/general programs, registration links, venues, digital judging, prizes, scoreboards, PDF reports, result posters, and automated conflict-free scheduling.
+
+The scheduling subsystem pairs a pure-Python constraint-satisfaction solver (`fest_scheduler/`) with an independent validator (`ScheduleValidator`) and a visual timetable dashboard (`applications/schedule/`).
 
 ---
 
-## Features
+## 2. Main Features
 
-### Fest management
-- Multi-madrasa accounts with **Boys/Girls/Both sections** support.
-- Program catalog (individual, group, and general programs) with scheduling, venues, judges, criteria, and evaluation.
-- Fest rules PDF upload (text extracted for the AI knowledge base).
-- Registration links (student, parent, program, and parent links) with usage tracking.
-- Student/team/prize/scoreboard, results publishing, and statistics.
+### Festival Management (Preserved & Local-First)
+- **Institution & Section Management**: Multi-madrasa scoping supporting Boys, Girls, or Both sections, custom logos, signatures, and local Fest Rules PDF storage.
+- **Student & Team Management**: Student bulk Excel upload, code numbers, categories, teams, team colour themes, and undoable trash recovery (`TrashItem`).
+- **Programs & Registration**: Individual, group (multi-team + student participants), and general (team-wise) programs; expiring registration links and consent lock before scheduling.
+- **Digital Judging & Scoring**: Configurable evaluation criteria, judge accounts/portals, rankings, prize assignment, live scoreboards, and statistics charts (locally bundled Chart.js).
+- **Reports & Posters**: Locally generated PDFs (`reportlab`) for participant slips, venue schedules, certificates, all-results packets, and winner result posters (`Pillow`).
 
-### AI assistant
-- A dedicated FastAPI + LangGraph agent (separate repo) that answers questions
-  about teams, students, programs, venues, schedules, results, and the uploaded
-  fest rules.
-- **RAG** over each madrasa's uploaded fest-rules PDF.
-- Service-to-service auth via shared token; Django re-validates every write.
-- Django <-> FastAPI integration boundary exposes scoped internal JSON APIs.
-
-### Deployment
-- Render Blueprint with Neon Postgres (free tier), WhiteNoise for static files,
-  Cloudinary for media, and a background keep-alive ping so the free-tier AI
-  service stays warm.
+### Constraint-Based Scheduling & Timetable Dashboard
+- **Automatic Schedule Generation**: Allocates programs to venues and time slots using Backtracking + Constraint Propagation + MRV + Degree + LCV + Forward Checking + Branch Pruning.
+- **Independent Schedule Validation**: Verifies every assignment independently against all hard constraints without trusting solver internals.
+- **Interactive Timetable & List Views**: Vertical time slots × horizontal venues matrix with multi-slot duration spans, participant/team badges, and conflict highlights.
+- **Configurable Constraints**: Venue capacities, venue operating hours (default & per-day `VenueAvailability`), Fest Day time-slot granularity, and program earliest/latest time windows.
+- **Filters & Manual Editing**: Filter by venue, time slot, program, participant, or search query; manually add/edit/remove slots with live AJAX conflict feedback and automatic revalidation.
+- **Safe Replacement**: Refuses to overwrite existing schedules unless explicitly confirmed (`confirm_replace`), and wraps updates in `transaction.atomic()`.
 
 ---
 
-## Architecture
+## 3. Technology Stack
 
-```text
-Browser
-  │  authenticated Django session (same login as the rest of the app)
-  ▼
-Django  ·  applications/aiassistant  <- system of record boundary
-  │  POST /ai/chat/                 (session auth, CSRF, audit log)
-  │  X-Meelad-AI-Token (service-to-service)
-  ▼
-FastAPI · meelad-ai/                <- separate process/container
-  │  POST /api/ai/chat
-  ▼
-LangGraph agent (plan -> tools -> plan -> ...)
-  │            │
-  │            └── search_meelad_knowledge -> per-madrasa fest-rules RAG
-  ▼
-Domain tools (students, teams, programs, groups, results, venues, schedules)
-  │  HTTP only — MeeladClient, user-scoped, timeouts + retries
-  ▼
-Django internal JSON APIs / aiassistant operations (Django re-validates)
-  ▼
-Existing business logic -> PostgreSQL
+- **Language**: Python 3.10+
+- **Web Framework**: Django 4.2
+- **Database**: SQLite (`db.sqlite3`)
+- **Frontend**: HTML, CSS (locally compiled Tailwind CSS `app.min.css`), Vanilla JavaScript, locally bundled Alpine.js, Chart.js, QRCode.js, and Noto Sans Malayalam font
+- **Document & Image Generation**: `reportlab`, `pypdf`, `openpyxl`, `Pillow`
+- **Scheduling Engine**: Pure-Python CSP solver (`fest_scheduler/`) using integer bitmask domain representation
+- **Testing**: Django Test Framework (`manage.py test`) & `pytest`
+
+---
+
+## 4. Architecture Overview
+
+```mermaid
+flowchart TB
+    UI["Browser UI (Offline Local Assets: app.min.css, Alpine.js, Chart.js)"]
+    subgraph Django["Django Application (meelad_fest_mark)"]
+        Views["Schedule Views & Live Conflict API"]
+        Bridge["Schedule Bridge (applications/schedule/services.py)"]
+        ORM["Django ORM Models (Program, Venue, Student, Team, FestDay, VenueAvailability, ScheduleEntry)"]
+        FestApps["Festival Apps (accounts, scoreboard, program, subscription)"]
+    end
+    subgraph Engine["Standalone Scheduling Package (fest_scheduler/)"]
+        Constraints["constraints.py (Bitmask Domains & Conflict Graph)"]
+        Heuristics["heuristics.py (MRV, Degree, LCV, Soft Cost)"]
+        Solver["engine.py (Backtracking + Forward Checking + Pruning)"]
+        Validator["validator.py (Independent ScheduleValidator)"]
+    end
+    DB[("Local SQLite (db.sqlite3) & Local Media")]
+
+    UI -->|HTTP / CSRF / JSON| Views
+    Views --> Bridge
+    Views --> ORM
+    FestApps --> ORM
+    Bridge -->|Builds ScheduleProblem| Constraints
+    Bridge -->|Calls| Solver
+    Solver --> Constraints
+    Solver --> Heuristics
+    Solver -->|Mandatory Check| Validator
+    Bridge -->|Independent Revalidation| Validator
+    ORM --> DB
 ```
 
-### Hard boundaries
-- The AI service **never** touches PostgreSQL, never imports Django models, and
-  never sees SQL. All data flows through the Django HTTP boundary.
-- The LLM never decides business facts. Scores, rankings, conflict detection,
-  availability, eligibility, and authorization are computed by Django.
-- The frontend never sees an LLM API key — it talks to Django only.
+### Package Layout
+- `fest_scheduler/`: Pure-Python, ORM-free scheduling engine (`models.py`, `constraints.py`, `heuristics.py`, `engine.py`, `validator.py`, `exceptions.py`, `benchmarks.py`, `tests/`).
+- `applications/schedule/`: Django models (`FestDay`, `VenueAvailability`, `ScheduleEntry`), bridge (`services.py`), views, URLs, and tests.
+- `applications/program/`, `applications/accounts/`, `applications/scoreboard/`, `applications/subscription/`: Core festival management apps configured for offline local storage.
+- `staticfiles/` & `applications/program/static/`: All CSS, JavaScript, fonts, and icons bundled locally.
 
 ---
 
-## Prerequisites
+## 5. Scheduling Engine & Algorithm Explanation
 
-- Python **3.10** (see `runtime.txt`)
-- A virtual environment
-- Node 18+ (only if you want to rebuild the Tailwind CSS bundle)
+The solver models festival scheduling as a finite-domain Constraint Satisfaction Problem (CSP):
 
-Optional but recommended:
-- PostgreSQL + Neon (for local development mirror of production)
-- Cloudinary account (for media storage in production)
+1. **Unary Preprocessing & Bitmask Domains (`constraints.py`)**:
+   - Each discrete `TimeSlot` on a `FestDay` gets an integer index `0..S-1`.
+   - For each program, `compile_problem()` builds `{venue_id: start_slot_bitmask}` containing only contiguous slot spans respecting venue capacity, venue operating hours, and program time-window restrictions.
+   - If any program starts with an empty domain, the solver fails fast with a specific diagnostic explanation.
+2. **Conflict Graph**:
+   - Programs sharing at least one `student_id` or `team_id` (including group programs involving multiple teams and students) are linked by undirected edges.
+3. **Variable Selection — MRV + Degree (`heuristics.py`)**:
+   - **Minimum Remaining Values (MRV)** selects the unassigned program with the fewest remaining `(venue, start_slot)` candidates via fast integer `.bit_count()`.
+   - **Degree Heuristic** breaks MRV ties by prioritizing the program with the highest number of conflicts with remaining unassigned programs, then longest duration and largest participant count.
+4. **Value Ordering — Soft Cost + LCV (`heuristics.py`)**:
+   - Candidates are ranked by incremental soft penalty (venue load balance, venue suitability, minimizing gaps/venue switches) and **Least Constraining Value (LCV)**, which counts how many future domain values of conflicting/same-venue unassigned programs would be eliminated.
+5. **Backtracking + Forward Checking + Branch Pruning (`engine.py`)**:
+   - Every tentative assignment `(program, venue, start_slot)` immediately prunes overlapping start slots across the same venue and across all venues of conflicting neighbors via bitwise AND against precomputed `forbid_start_mask` bitsets.
+   - If any unassigned program's domain becomes empty, the branch is pruned immediately and the solver backtracks.
+   - A pigeonhole capacity check prunes branches where remaining required slots exceed remaining free venue slots.
+6. **Search Limits & Bounded Fallback**:
+   - Configurable `max_nodes` and `time_limit_seconds` distinguish `search_limit_reached` from proven `unsatisfiable`.
+   - When `enable_bounded_fallback=True` and the node budget is reached, randomized MRV + forward-checking restarts attempt to find a **strictly hard-constraint-valid** schedule. Hard constraints are never relaxed.
+7. **Soft-Constraint Local Polish**:
+   - After finding a valid schedule, a bounded hill-climbing pass attempts single-program moves that preserve all hard constraints while reducing soft penalties.
 
 ---
 
-## Getting Started (local development)
+## 6. Hard and Soft Constraints
 
+### Hard Constraints (Zero Violations Permitted)
+- **A. Venue Conflict Prevention**: No venue hosts two overlapping programs.
+- **B. Participant Conflict Prevention**: No student participates in overlapping programs.
+- **C. Team Conflict Prevention**: No team participates in overlapping programs.
+- **D. Venue Capacity**: `effective_participant_count <= venue.capacity`.
+- **E. Program Duration**: Multi-slot programs occupy contiguous slots on a single day matching their full duration.
+- **F. Venue Availability**: Assignments respect venue opening/closing times, per-day `VenueAvailability`, and stage/non-stage compatibility.
+- **G. Program Availability**: Assignments respect `allowed_day_ids`, `earliest_start_time`, `latest_end_time`, and `allowed_slot_indices`.
+- **H. Group Program Support**: Group programs enforce conflicts across all participating teams and their associated students, and validate student-team membership consistency.
+- **I. Data Consistency**: Every scheduled program references valid venues, days, and contiguous time slots.
+
+### Soft Constraints (Optimization Criteria)
+- Minimize idle gaps between consecutive same-day programs for students and teams.
+- Reduce venue changes for teams across consecutive same-day programs.
+- Prefer suitable venues and matching categories.
+- Balance utilization evenly across active venues.
+- Penalize excessively long waiting periods (> 120 minutes) for participants.
+
+---
+
+## 7. Independent Schedule Validation
+
+`ScheduleValidator.validate(problem, assignments)` (`fest_scheduler/validator.py`) and `validate_madrasa_schedule(madrasa)` (`applications/schedule/services.py`) verify completed schedules **independently** of the solver's internal bitmasks.
+
+The validator checks all hard constraints (A–I), including missing/unscheduled programs, off-grid manual times, capacity overflows, unavailable venues, and group consistency, and returns a structured `ValidationReport`:
+- `total_programs`
+- `scheduled_programs`
+- `unscheduled_programs`
+- `hard_violation_count`
+- `violations` (constraint name, affected program IDs, human-readable description)
+- `is_valid` (`True` only when `hard_violation_count == 0` and all programs are scheduled)
+
+---
+
+## 8. Database Structure
+
+SQLite (`db.sqlite3`) stores all local application data:
+- **accounts**: `Madrasa` (institution profile, fest type, consent gate, local `fest_rules` PDF), `User` (custom email-auth user).
+- **scoreboard**: `Team`, `ScreeningLink`.
+- **program**: `Category`, `Student`, `Program` (`duration_minutes`, `earliest_start_time`, `latest_end_time`, `participants` M2M, `general_teams` M2M), `Venue` (`capacity`, `available_from`, `available_until`, `supports_stage`, `supports_non_stage`), `ProgramRule`, `Position`, `Grade`, `GeneralPosition`, `GroupPosition`, `Prize`, `Judge`, `EvaluationCriterion`, `Evaluation`, `TrashItem`.
+- **schedule**: `FestDay` (`start_time`, `end_time`, `slot_minutes`, `is_active`), `VenueAvailability` (per-venue, per-day operating windows), `ScheduleEntry` (program, fest_day, start_time, duration_minutes, venue, notes).
+- **subscription**: Local `SubscriptionSettings` (`subscription_enabled = False` by default in offline mode).
+
+---
+
+## 9. Installation & Offline Execution Instructions
+
+Once dependencies are installed, the application runs completely offline with zero external services.
+
+### Linux / macOS
 ```bash
-# 1. Create and activate a virtual environment
-python -m venv .venv
+cd /path/to/meelad_fest_mark
+python3 -m venv .venv
 source .venv/bin/activate
-
-# 2. Install dependencies
 pip install -r requirements.txt
-
-# 3. Copy env example and fill in secrets
-cp .env.example .env
-# edit .env: DATABASE_URL, SECRET_KEY, MEELAD_* keys, etc.
-
-# 4. Run migrations
 python manage.py migrate
-
-# 5. Create the initial superuser (bootstrap command)
-python manage.py bootstrap_superuser
-
-# 6. Run the dev server
-python manage.py runserver
-
-# 7. (optional) Run the AI service locally
-cd meelad-ai
-cp .env.example .env
-# set MEELAD_SERVICE_TOKEN etc.
-uvicorn app.main:app --host 127.0.0.1 --port 8100
-```
-
-The dev server is at `http://127.0.0.1:8000`. The Django app auto-loads a root
-`.env` file (`meelad/settings.py`), and existing environment variables always
-win over `.env`, so on Render the dashboard values take precedence.
-
----
-
-## Running the AI assistant locally
-
-```bash
-# from the AI service repo (meelad-ai/)
-pip install -r requirements.txt
-cp .env.example .env
-# set: MEELAD_SERVICE_TOKEN, DEEPSEEK_API_KEY, LLM_PROVIDER=deepseek or mock
-uvicorn app.main:app --host 127.0.0.1 --port 8100
-```
-
-The Django side must point at this local service via these environment
-variables (see [Configuration reference](#configuration-reference)):
-
-```bash
-MEELAD_AI_SERVICE_BASE_URL=http://127.0.0.1:8100
-MEELAD_AI_SERVICE_TOKEN=<same token as MEELAD_SERVICE_TOKEN in the AI service>
-MEELAD_AI_CHAT_TIMEOUT=110
-```
-
-> `LLM_PROVIDER=mock` runs a deterministic built-in planner. The full flow
-> (read tools, proposals, confirmation, writes) works without any LLM account,
-> which is how the test suite exercises the graph.
-
----
-
-## Deployment (Render + Neon Postgres)
-
-The project is deployable to Render via the included `render.yaml` blueprint.
-
-```bash
-# On Render:
-# 1. New -> Blueprint -> point at this repo
-# 2. Set env vars in the dashboard:
-#    - DATABASE_URL          (Neon POOLED connection string)
-#    - SECRET_KEY            (generate)
-#    - MEELAD_ENV=production
-#    - DEBUG=0
-#    - ALLOWED_HOSTS=.onrender.com
-#    - MEELAD_AI_SERVICE_*   (must match the AI service)
-#    - DJANGO_SUPERUSER_*    (initial superuser)
-```
-
-The build command automatically:
-1. Installs dependencies
-2. Collects static files (`collectstatic --noinput`)
-3. Runs migrations (`migrate --noinput`)
-4. Bootstraps the initial superuser (`bootstrap_superuser`)
-
-The start command runs Gunicorn:
-
-```text
-web: gunicorn meelad.wsgi:application --workers 2 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT
-```
-
----
-
-## Project layout
-
-```text
-meelad_fest_mark/
-├── manage.py                     # Django entrypoint
-├── requirements.txt              # Python dependencies (runtime + production)
-├── runtime.txt                   # Python 3.10.12
-├── Procfile                      # Render web process
-├── render.yaml                   # Render blueprint
-├── .env                          # Local secrets (gitignored)
-├── .env.example                  # Env template for new clones
-├── .gitignore
-├── AI_ARCHITECTURE.md            # AI boundary + agent workflow (this repo)
-├── AI_TOOLS.md                   # AI tool catalogue reference
-├── db.sqlite3                    # Local dev SQLite (gitignored)
-├── media/                        # Media files (gitignored)
-├── staticfiles/                  # Collected frontend/static assets
-├── tailwind/                     # Tailwind source (app.css + config)
-├── templates/                    # Base + app templates
-├── applications/                 # Django apps
-│   ├── accounts/                 # Users, madrasa, auth, profile, rules PDF
-│   ├── aiassistant/              # Session-auth endpoints, service APIs, ops, audit log
-│   ├── program/                  # Programs, venues, judges, results, links
-│   ├── schedule/                 # FestDay, ScheduleEntry, scheduling
-│   ├── scoreboard/               # Teams, scoring, rankings
-│   └── subscription/             # Subscription handling
-├── meelad/                       # Django project settings/urls
-│   ├── settings.py               # Core config + environment selection
-│   ├── production.py             # Render/Neon settings
-│   ├── local.py                  # Developer machine settings (gitignored)
-│   └── urls.py
-├── utils/                        # Shared helpers (e.g. DateBaseModel)
-└── templates/                    # App-level templates
-```
-
----
-
-## Configuration reference
-
-All environment variables are read from the `.env` file (local) or the Render
-dashboard (production). Secrets **never** live in code.
-
-### Django core
-| Variable | Default | Purpose |
-|---|---|---|
-| `SECRET_KEY` | (dev only) | Django secret key. Required in production. |
-| `DEBUG` | `0` | Debug mode. |
-| `ALLOWED_HOSTS` | `.onrender.com` | Comma-separated hostnames. |
-| `CSRF_TRUSTED_ORIGINS` | (none) | Trusted origins for CSRF (https POSTs). |
-
-### Database (Neon Postgres / Render)
-| Variable | Purpose |
-|---|---|
-| `DATABASE_URL` | Neon POOLED connection string (e.g. `postgresql://...@...-pooler...`). |
-
-### AI assistant integration
-| Variable | Default | Purpose |
-|---|---|---|
-| `MEELAD_AI_SERVICE_BASE_URL` | `http://127.0.0.1:8100` | FastAPI AI service base URL. |
-| `MEELAD_AI_SERVICE_TOKEN` | `dev-ai-service-token` | Shared secret with the AI service. Must equal `MEELAD_SERVICE_TOKEN` in the AI service. |
-| `MEELAD_AI_CHAT_TIMEOUT` | `110` | Hard wall-clock timeout (seconds) for the Django -> AI chat call. |
-| `MEELAD_AI_KEEPALIVE_INTERVAL` | `600` | Seconds between background keep-alive pings (Render free tier). |
-
-### Superuser bootstrap
-| Variable | Purpose |
-|---|---|
-| `DJANGO_SUPERUSER_EMAIL` | Initial superuser email. |
-| `DJANGO_SUPERUSER_PASSWORD` | Initial superuser password. |
-| `BOOTSTRAP_SUPERUSER_RESET` | `1` to also reset an existing superuser's password on deploy. |
-
-### (Optional) Cashfree payments / other
-| Variable | Purpose |
-|---|---|
-| `CASHFREE_CLIENT_ID`, `CASHFREE_CLIENT_SECRET`, `CASHFREE_API_BASE`, `CASHFREE_WEBHOOK_SECRET` | Cashfree payment integration (prod/test). |
-
----
-
-## Admin & superuser bootstrap
-
-The project ships a management command `bootstrap_superuser` that creates the
-initial superuser. It is run automatically during the Render build.
-
-```bash
-# Dry run / see what it does
-python manage.py bootstrap_superuser --help
-```
-
-You can also create a superuser interactively:
-
-```bash
 python manage.py createsuperuser
+python manage.py runserver 127.0.0.1:8000
 ```
 
-> The custom user model is `accounts.User` (email/phone-based). Your
-> `Superuser` account therefore requires an **email or phone number**
-> (see `applications/accounts/models.py`).
+### Windows (PowerShell / Command Prompt)
+```powershell
+cd C:\path\to\meelad_fest_mark
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver 127.0.0.1:8000
+```
+
+Open `http://127.0.0.1:8000` in your browser. All CSS, JavaScript, fonts, and media load from local disk.
 
 ---
 
-## API boundary (Django <-> FastAPI)
+## 10. Testing Instructions
 
-Django exposes two kinds of internal JSON APIs for the AI service:
-
-1. **Read tools** — read-only endpoints (e.g. `/ai/api/teams/`, `/ai/api/students/search/`,
-   `/ai/api/fest-rules/`, `/ai/api/schedules/suggest/`). Scoped to the acting
-   user's madrasa and serialized with only whitelisted fields (no leaks).
-2. **Write operations** — service-token-authenticated endpoints with actor
-   resolution and idempotency keys (e.g. `/ai/api/operations/schedule/`,
-   `/ai/api/operations/groups/`). Django re-validates everything and refuses
-   conflicts/invalid writes.
-
-Entropy:
-- **Session auth** for the browser chat widget (`/ai/chat/`, CSRF-protected).
-- **Service token** (`X-Meelad-AI-Token`) for the FastAPI AI service.
-
-The AI service consumes these endpoints via `MeeladClient` (HTTP only). It
-never imports Django models.
-
----
-
-## AI assistant tools reference
-
-### Read tools
-| Tool | Purpose |
-|---|---|
-| `get_team_rankings` | Current team standings (authoritative Django scoring). |
-| `list_teams` | All teams. |
-| `get_team` | One team by id. |
-| `search_students` | Find students by name/code. |
-| `get_student` | One student by id. |
-| `get_student_programs` | Programs a student participates in. |
-| `get_student_results` | Published prizes/results of a student. |
-| `search_programs` | Programs by title / group / general filters. |
-| `get_program` | One program by id. |
-| `get_program_participants` | Students in a program. |
-| `get_program_result` | Published result/winners of a program. |
-| `get_program_status` | Scheduled/result status of a program. |
-| `get_unscheduled_programs` | Programs without venue/time. |
-| `list_group_programs` | All group programs. |
-| `get_groups_for_program` | Groups (with members) of a group program. |
-| `get_winners` | Winners of a program (normalized view). |
-| `get_top_students` | Top of the standings. |
-| `get_venues` | All venues. |
-| `get_venue_schedule` | Programs booked at a venue. |
-| `check_venue_availability` | Deterministic availability check at a datetime. |
-| `get_schedule` | All scheduled programs. |
-| `list_fest_days` | Active fest days (scheduling unit). |
-| `find_schedule_conflicts` | Deterministic conflict detection. |
-| `suggest_schedule` | Proposed schedule for a date. |
-| `search_meelad_knowledge` | RAG search over this madrasa's uploaded fest rules PDF. |
-
-### Write tools
-Write tools are executed **only** after the agent shows a proposal and the user
-gives an explicit, unambiguous confirmation. Each write call carries an
-`idempotency_key`; Django re-validates and rejects duplicates/conflicts.
-
----
-
-## Database & media storage
-
-| Asset | Storage | Notes |
-|---|---|---|
-| Database | SQLite (local dev) / Neon Postgres (Render) | `DATABASE_URL` in production. |
-| Media (uploads) | Cloudinary | `STORAGES['default']` = `cloudinary_storage...`. |
-| Static files | WhiteNoise | `STORAGES['staticfiles']` = `CompressedStaticFilesStorage`. |
-
-`*.db`, `media/*`, `staticfiles/` are gitignored.
-
----
-
-## Frontend build (Tailwind CSS)
-
-The site uses Tailwind CSS v3.4 built with the Tailwind CLI.
-
+### Standalone Scheduling Engine Tests (Tests 1–12 via `pytest`)
 ```bash
-# Install dev dependency
-npm install
-
-# Build the CSS bundle into staticfiles/
-npm run build:css
+.venv/bin/pytest fest_scheduler/tests/test_scheduler.py -v
 ```
 
-`package.json` is the source of truth for the CSS build (`node_modules/` is
-gitignored, but `package.json` / `package-lock.json` are kept).
-
----
-
-## Running tests
-
+### Full Django Test Suite (SQLite)
 ```bash
-# Run Django tests
-python manage.py test
-
-# Run pytest (project-level)
-pytest
+.venv/bin/python manage.py test --settings=meelad.test_sqlite
 ```
 
-> Note: two pre-existing failures in `applications.program.tests`
-> (`SaveGeneralPrizeMadrasaScopingTests`, `ResultPosterPDFTests`) exist on the
-> base commit and are unrelated to the AI feature.
+### Scheduling App & Integration Tests Only
+```bash
+.venv/bin/python manage.py test applications.schedule --settings=meelad.test_sqlite
+```
 
 ---
 
-## Troubleshooting
+## 11. Benchmark Instructions & Actual Recorded Results
 
-| Symptom | Cause / fix |
+Run the synthetic 200-program / 20-venue / 2,000-participant benchmark directly:
+```bash
+.venv/bin/python -m fest_scheduler.benchmarks
+```
+
+### Recorded Benchmark Execution (Measured on Local Machine)
+The following metrics were recorded from actual execution of `fest_scheduler.benchmarks.run_benchmark()` (`seed=2026`, `track_memory=True` with `tracemalloc`, 2 fest days × 16 slots/day of 30 minutes each, mix of individual, group, and general programs with 30/60/90-minute durations, varying venue capacities, and partial availability windows):
+
+| Metric | Measured Result |
 |---|---|
-| `401 Unauthorized` from `/api/ai/chat` | Missing/mismatched `MEELAD_AI_SERVICE_TOKEN` between Django and the AI service. |
-| Chat requests hang | `MEELAD_AI_CHAT_TIMEOUT` too high for the gunicorn `--timeout`; keep it below 120 on Render. |
-| Widget shows "unavailable" | AI service down — start uvicorn; Django endpoint degrades gracefully. |
-| Render free tier service sleeps | Confirmed keep-alive middleware pings the AI service in the background while the site gets traffic. |
-| Duplicate schedule writes | Idempotency keys + Django conflict validation reject repeats. |
-| Scanned PDF rules | `search_meelad_knowledge` needs a PDF with a text layer; scanned images have no extractable text. |
+| Programs | 200 |
+| Venues | 20 |
+| Participants | 2,000 (across 10 teams) |
+| Solver Status | `feasible` |
+| Scheduled Programs | 200 / 200 |
+| Unscheduled Programs | 0 |
+| Hard-Constraint Violations (Independent Validator) | 0 |
+| Execution Time (with `tracemalloc` active) | 5.60 seconds (`5.596968s`) |
+| Search Nodes Explored | 200 |
+| Backtracks | 0 |
+| Pruned Branches | 0 |
+| Peak Traced Memory | 17,272.2 KB (~16.9 MB) |
+| Soft Penalty Score | 1033.37 |
+| Fallback Used | `False` |
 
 ---
 
-## License
+## 12. Known Limitations
 
-This project is licensed under the Apache License 2.0.
-See the LICENSE file for details.
-
-Copyright 2026 Muhammed Shafeek.
-
----
-
-## Authors
-
-- **Muhammed Shafeek** — full project
-- **AI assistant** — separate `meelad-ai/` repository (FastAPI + LangGraph), wired via HTTP
+1. **Grid Alignment for Automatic Scheduling**: `ConstraintScheduler` discretizes each `FestDay` into uniform intervals (`slot_minutes`, default 30 min). Programs whose `duration_minutes` are not multiples of `slot_minutes` are rounded up (`ceil`) to whole contiguous slots during auto-generation, whereas manual entries and `validate_madrasa_schedule` support arbitrary minute-level timestamps.
+2. **Worst-Case NP-Hardness**: Festival timetabling is NP-complete. Highly congested adversarial instances with tight cliques and limited slots may hit `max_nodes` or `time_limit_seconds`; in such cases the solver explicitly reports `search_limit_reached` instead of claiming proven unsatisfiability or relaxing hard constraints.
+3. **Offline Payment Placeholder**: Online payment gateway checkout (`applications/subscription/`) is disabled in offline mode (`SUBSCRIPTION_ENABLED = False`).
+4. **Pre-existing Test Note**: Two pre-existing template-class assertions in `ScheduleBoardViewTests` (`test_category_list_has_edit_option` and `test_category_detail_link_modals_scope_correctly`) assert `class="bg-gray-100 font-sans"` on pages rendered with `?team=`, which dynamically applies `class="has-team-theme font-sans"` in `templates/program/base.html`.

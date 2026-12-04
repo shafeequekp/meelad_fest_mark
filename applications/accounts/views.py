@@ -309,8 +309,7 @@ def _extract_pdf_text(django_file):
     if not text.strip():
         raise ValueError(
             "No selectable text was found in this PDF. It looks like a scanned "
-            "document — the AI assistant can only answer from PDFs that "
-            "contain a text layer.")
+            "document — please upload a PDF that contains a text layer.")
     return text, len(reader.pages)
 
 
@@ -368,8 +367,7 @@ def upload_fest_rules(request):
 
     return JsonResponse({
         "success": True,
-        "message": f"Fest rules uploaded — {pages} page{'s' if pages != 1 else ''} "
-                   "indexed for the AI assistant.",
+        "message": f"Fest rules uploaded — {pages} page{'s' if pages != 1 else ''} saved.",
         "rules": _fest_rules_payload(madrasa),
     })
 

@@ -218,13 +218,7 @@
 </div>
 
 {{ chart_data|json_script:'fest-chart-data' }}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script>
-  // Offline fallback: serve the local Chart.js copy if the CDN fails to load.
-  if (typeof Chart === 'undefined') {
-    document.write('<script src="{% static "program/js/chart.umd.min.js" %}"><\/script>');
-  }
-</script>
+<script src="{% static 'program/js/chart.umd.min.js' %}"></script>
 <script src="{% static 'program/js/statistics.js' %}"></script>
 <script>
 (function () {

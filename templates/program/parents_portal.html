@@ -7,7 +7,6 @@
   <title>{{ fest_name }} — Students &amp; Results Portal</title>
   {% include '_head_meta.html' %}
   <link rel="stylesheet" href="{% static 'program/css/app.min.css' %}?v=5">
-  <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
   <style>
     .form-step { transition: all .4s ease; }
     .step-dot { transition: all .3s ease; }
@@ -157,10 +156,10 @@
     }
 
     function validateStep(step) {
-      if (step === 1) return !!$('#teamSelect').val();
-      if (step === 2) return !!$('#categorySelect').val();
+      if (step === 1) return !!document.getElementById('teamSelect').value;
+      if (step === 2) return !!document.getElementById('categorySelect').value;
       if (step === 3) return !!selectedGender;
-      if (step === 4) return !!$('#studentSelect').val();
+      if (step === 4) return !!document.getElementById('studentSelect').value;
       return true;
     }
 
@@ -171,18 +170,18 @@
       }
       currentStep++;
       showStep(currentStep);
-      $('#categorySelect').prop('disabled', currentStep < 2);
-      $('#studentSelect').prop('disabled', true);
-      $('#studentAction').addClass('hidden');
+      document.getElementById('categorySelect').disabled = currentStep < 2;
+      document.getElementById('studentSelect').disabled = true;
+      document.getElementById('studentAction').classList.add('hidden');
       if (currentStep === 4) loadStudents();
     }
 
     function prevStep() {
       currentStep--;
       showStep(currentStep);
-      $('#categorySelect').prop('disabled', currentStep < 2);
-      $('#studentSelect').prop('disabled', true);
-      $('#studentAction').addClass('hidden');
+      document.getElementById('categorySelect').disabled = currentStep < 2;
+      document.getElementById('studentSelect').disabled = true;
+      document.getElementById('studentAction').classList.add('hidden');
     }
 
     // Section selection (Boys/Girls) — delegated listener (robust)
@@ -205,37 +204,49 @@
     if (sectionButtons.length === 1) { sectionButtons[0].click(); }
 
     function loadStudents() {
-      const teamId = $('#teamSelect').val();
-      const categoryId = $('#categorySelect').val();
-      $('#studentSelect').prop('disabled', true).html('<option value="" disabled selected>Loading students…</option>');
-      $('#studentAction').addClass('hidden');
+      const teamId = document.getElementById('teamSelect').value;
+      const categoryId = document.getElementById('categorySelect').value;
+      const select = document.getElementById('studentSelect');
+      select.disabled = true;
+      select.innerHTML = '<option value="" disabled selected>Loading students…</option>';
+      document.getElementById('studentAction').classList.add('hidden');
 
-      $.getJSON("{% url 'load_students' %}", {
+      const qs = new URLSearchParams({
         team: teamId,
         category: categoryId,
-        gender: selectedGender
-      }, function (data) {
-        const select = $('#studentSelect');
-        select.empty().append('<option value="" disabled selected>Select a student</option>');
-        data.forEach(stu => {
-          select.append(`<option value="${stu.id}">${stu.name}</option>`);
+        gender: selectedGender || '',
+      }).toString();
+
+      fetch("{% url 'load_students' %}?" + qs, { credentials: 'same-origin' })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (data) {
+          select.innerHTML = '<option value="" disabled selected>Select a student</option>';
+          data.forEach(stu => {
+            const opt = document.createElement('option');
+            opt.value = stu.id;
+            opt.textContent = stu.name;
+            select.appendChild(opt);
+          });
+          select.disabled = false;
+        })
+        .catch(function () {
+          select.innerHTML = '<option value="" disabled selected>Select a student</option>';
+          showToast('Could not load students. Please try again.', 'error');
         });
-        select.prop('disabled', false);
-      }).fail(function () {
-        $('#studentSelect').html('<option value="" disabled selected>Select a student</option>');
-        showToast('Could not load students. Please try again.', 'error');
-      });
     }
 
     // When a student is chosen, reveal the "View Programs & Results" link
-    $('#studentSelect').on('change', function () {
-      const id = $(this).val();
-      const action = $('#studentAction');
+    document.getElementById('studentSelect').addEventListener('change', function () {
+      const id = this.value;
+      const action = document.getElementById('studentAction');
       if (id) {
-        $('#studentLink').attr('href', "{% url 'parents_portal' code %}student/" + id + "/");
-        action.removeClass('hidden');
+        document.getElementById('studentLink').setAttribute('href', "{% url 'parents_portal' code %}student/" + id + "/");
+        action.classList.remove('hidden');
       } else {
-        action.addClass('hidden');
+        action.classList.add('hidden');
       }
     });
 

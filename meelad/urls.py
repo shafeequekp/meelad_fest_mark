@@ -77,7 +77,6 @@ urlpatterns = [
     path('accounts/', include('applications.accounts.urls')),
     path('program/', include('applications.program.urls')),
     path('subscription/', include('applications.subscription.urls')),
-    path('ai/', include('applications.aiassistant.urls')),
     path('schedule/', include('applications.schedule.urls')),
 
 ]

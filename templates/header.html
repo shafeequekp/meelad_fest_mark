@@ -429,19 +429,19 @@
         </div>
 
 {% if not request.user|is_linked_judge %}
-        <!-- Fest Rules document (feeds the AI assistant's rules knowledge base) -->
+        <!-- Fest Rules document -->
         <div class="px-5 pb-3">
             <div class="rounded-xl border border-gray-100 shadow-sm">
                 <div class="flex items-center justify-between px-4 py-3 bg-gray-50 rounded-t-xl border-b border-gray-100">
                     <h3 class="text-xs font-bold text-gray-400 uppercase tracking-wider">📜 Fest Rules</h3>
-                    <span class="text-[9px] text-gray-400 font-semibold uppercase tracking-wider">AI rules source</span>
+                    <span class="text-[9px] text-gray-400 font-semibold uppercase tracking-wider">PDF Document</span>
                 </div>
                 <div id="festRulesCard" class="p-4 space-y-2 text-sm"
                     data-has-rules="{% if profile_madrasa.fest_rules %}true{% else %}false{% endif %}">
                     {% csrf_token %}
                     <!-- Empty state -->
                     <div id="rulesEmptyState" class="{% if profile_madrasa.fest_rules %}hidden{% endif %}">
-                        <p class="text-xs text-gray-500 leading-snug">Upload your fest rules &amp; regulations PDF — the AI assistant will then answer questions from <span class="font-semibold">your</span> rules.</p>
+                        <p class="text-xs text-gray-500 leading-snug">Upload your fest rules &amp; regulations PDF for offline reference.</p>
                     </div>
                     <!-- Current document -->
                     <div id="rulesDocState" class="{% if not profile_madrasa.fest_rules %}hidden{% endif %}">
@@ -689,7 +689,7 @@
             });
     };
 
-    // ---- Fest rules document (AI knowledge base source) ----
+    // ---- Fest rules document ----
     function applyRulesState(rules) {
         const card = document.getElementById("festRulesCard");
         if (!card || !rules) return;
@@ -710,7 +710,7 @@
                     + " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
             }
             if (rules.chars) {
-                meta += (meta ? " · " : "") + rules.chars.toLocaleString() + " characters indexed for the AI";
+                meta += (meta ? " · " : "") + rules.chars.toLocaleString() + " characters extracted";
             }
             document.getElementById("rulesMeta").textContent = meta.trim();
         }
@@ -764,7 +764,7 @@
         if (!card) return;
         const csrfInput = card.querySelector('[name="csrfmiddlewaretoken"]');
         window.MeeladConfirm.show(
-            "Remove the fest rules document? The AI assistant will no longer answer rules questions from it.",
+            "Remove the fest rules document?",
             { title: "Remove fest rules", confirmText: "Remove" }
         ).then(function (ok) {
             if (!ok) return;
@@ -851,7 +851,6 @@
 {% include '_submit_loader.html' %}
 
 {% if request.user.is_authenticated %}
-{% include 'aiassistant/widget.html' %}
 
 <!-- ============ Standard modal styling & behavior (shared by every popup) ============ -->
 <style>

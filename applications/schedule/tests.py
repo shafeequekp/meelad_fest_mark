@@ -1146,3 +1146,138 @@ class MobileHeaderLayoutTests(TestCase):
         # The right-hand cluster keeps its size so the hamburger stays put.
         self.assertIn('class="flex items-center space-x-4 shrink-0"', html)
 
+
+class ConstraintSchedulerDjangoIntegrationTests(ScheduleDataMixin, TestCase):
+    """End-to-end Django tests for auto-scheduling, timetable, filters, and validation."""
+
+    def test_auto_schedule_generates_valid_schedule_and_timetable(self):
+        p1 = self.make_program('Qirath', participants=[self.student_1])
+        p2 = self.make_program('Speech', participants=[self.student_1])
+        p3 = self.make_program('Group Nasheed', participants=[self.student_2], teams=[self.team], is_group=True)
+        self.client.force_login(self.user)
+
+        resp = self.client.post(reverse('auto_schedule'), {'mode': 'fill'})
+        self.assertRedirects(resp, reverse('schedule_dashboard'))
+
+        self.assertEqual(ScheduleEntry.objects.filter(fest_day__madrasa=self.madrasa).count(), 3)
+        # Validate independently via JSON endpoint
+        val = self.client.get(reverse('validate_schedule') + '?format=json').json()
+        self.assertTrue(val['is_valid'])
+        self.assertEqual(val['hard_violation_count'], 0)
+        self.assertEqual(val['scheduled_programs'], 3)
+
+        # Student 1's two programs cannot overlap
+        e1 = ScheduleEntry.objects.get(program=p1)
+        e2 = ScheduleEntry.objects.get(program=p2)
+        self.assertFalse(interval_overlaps(
+            datetime.combine(e1.fest_day.date, e1.start_time), e1.duration_minutes,
+            datetime.combine(e2.fest_day.date, e2.start_time), e2.duration_minutes,
+        ))
+        self.assertTrue(ScheduleEntry.objects.filter(program=p3).exists())
+
+        # Timetable HTML renders venues horizontally and time slots vertically
+        dash = self.client.get(reverse('schedule_dashboard'))
+        html = dash.content.decode()
+        self.assertIn('timetable-table', html)
+        self.assertIn('Main Hall', html)
+        self.assertIn('Annex Hall', html)
+        self.assertIn('09:00', html)
+
+    def test_auto_schedule_safe_replacement_requires_confirmation(self):
+        p1 = self.make_program('Qirath', participants=[self.student_1])
+        existing = self.make_entry(p1, time(10, 0), venue=self.venue_main)
+        self.client.force_login(self.user)
+
+        resp = self.client.post(reverse('auto_schedule'), {'mode': 'replace'})
+        self.assertRedirects(resp, reverse('schedule_dashboard'))
+        # Existing entry must remain untouched without confirm_replace=1
+        self.assertTrue(ScheduleEntry.objects.filter(pk=existing.pk).exists())
+        msgs = [str(m).lower() for m in get_messages(resp.wsgi_request)]
+        self.assertTrue(any('confirmation' in m for m in msgs))
+
+    def test_auto_schedule_unsatisfiable_does_not_overwrite_existing(self):
+        p1 = self.make_program('Qirath', participants=[self.student_1])
+        existing = self.make_entry(p1, time(9, 0), venue=self.venue_main)
+        # Shrink both venues so p2 (2 participants) cannot fit anywhere
+        Venue.objects.filter(madrasa=self.madrasa).update(capacity=1)
+        self.make_program('Too Big', participants=[self.student_1, self.student_2])
+        self.client.force_login(self.user)
+
+        resp = self.client.post(reverse('auto_schedule'), {
+            'mode': 'replace',
+            'confirm_replace': '1',
+        })
+        self.assertRedirects(resp, reverse('schedule_dashboard'))
+        # Existing entry is still intact because solver failed
+        self.assertTrue(ScheduleEntry.objects.filter(pk=existing.pk).exists())
+
+    def test_validate_endpoint_detects_manual_conflicts_and_capacity(self):
+        p1 = self.make_program('Qirath', participants=[self.student_1, self.student_2])
+        p2 = self.make_program('Essay', participants=[self.student_1])
+        self.venue_main.capacity = 1
+        self.venue_main.save()
+        # Deliberately create overlapping entries and a capacity violation
+        self.make_entry(p1, time(10, 0), duration=60, venue=self.venue_main)
+        self.make_entry(p2, time(10, 30), duration=60, venue=self.venue_main)
+
+        self.client.force_login(self.user)
+        val = self.client.get(reverse('validate_schedule') + '?format=json').json()
+        self.assertFalse(val['is_valid'])
+        self.assertGreaterEqual(val['hard_violation_count'], 3)
+        constraints = {v['constraint'] for v in val['violations']}
+        self.assertIn('venue_overlap', constraints)
+        self.assertIn('participant_overlap', constraints)
+        self.assertIn('venue_capacity', constraints)
+
+    def test_dashboard_filters_by_venue_time_slot_program_and_participant(self):
+        p1 = self.make_program('Qirath', participants=[self.student_1])
+        p2 = self.make_program('Essay', participants=[self.student_2])
+        self.make_entry(p1, time(9, 0), duration=30, venue=self.venue_main)
+        self.make_entry(p2, time(11, 0), duration=30, venue=self.venue_annex)
+        self.client.force_login(self.user)
+
+        # Filter by venue
+        r_venue = self.client.get(reverse('schedule_dashboard'), {'venue': self.venue_main.pk})
+        titles_v = [w['entry'].program.title for d in r_venue.context['days'] for w in d['entries']]
+        self.assertEqual(titles_v, ['Qirath'])
+
+        # Filter by time slot
+        r_slot = self.client.get(reverse('schedule_dashboard'), {'time_slot': '11:00'})
+        titles_s = [w['entry'].program.title for d in r_slot.context['days'] for w in d['entries']]
+        self.assertEqual(titles_s, ['Essay'])
+
+        # Filter by participant
+        r_part = self.client.get(reverse('schedule_dashboard'), {'participant': self.student_1.pk})
+        titles_p = [w['entry'].program.title for d in r_part.context['days'] for w in d['entries']]
+        self.assertEqual(titles_p, ['Qirath'])
+
+    def test_venue_and_program_constraint_configuration_endpoints(self):
+        prog = self.make_program('Timed Speech', participants=[self.student_1])
+        self.client.force_login(self.user)
+
+        self.client.post(reverse('save_venue_config'), {
+            'venue_id': self.venue_main.pk,
+            'capacity': '75',
+            'available_from': '10:00',
+            'available_until': '16:00',
+            'fest_day_id': self.day.pk,
+            'day_start_time': '10:00',
+            'day_end_time': '15:00',
+            'day_is_available': 'on',
+        })
+        self.venue_main.refresh_from_db()
+        self.assertEqual(self.venue_main.capacity, 75)
+        self.assertEqual(self.venue_main.available_from, time(10, 0))
+
+        self.client.post(reverse('save_program_config'), {
+            'program_id': prog.pk,
+            'duration_minutes': '45',
+            'earliest_start_time': '10:00',
+            'latest_end_time': '14:00',
+        })
+        prog.refresh_from_db()
+        self.assertEqual(prog.duration_minutes, 45)
+        self.assertEqual(prog.earliest_start_time, time(10, 0))
+        self.assertEqual(prog.latest_end_time, time(14, 0))
+
+
